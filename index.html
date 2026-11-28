@@ -174,8 +174,8 @@
     #timeline-bar canvas { display: block; }
     .hv { color: rgba(255,200,100,0.75); }
     /* The numbers, as an overlay in the canvas's upper right: one line rolled up, all of them unrolled */
-    #stats-box { position: fixed; top: 10px; right: calc(var(--side) + 10px); z-index: 90; max-width: min(360px, calc(100vw - var(--side) - 24px));
-      background: rgba(12,12,24,0.86); border: 1px solid rgba(255,200,100,0.22); border-radius: 4px; padding: 6px 10px 6px;
+    #stats-box { position: fixed; top: 10px; right: calc(var(--side) + 10px); z-index: 90; max-width: calc(100vw - var(--side) - 24px);
+      background: rgba(12,12,24,0.66); backdrop-filter: blur(2px); border: 1px solid rgba(255,200,100,0.22); border-radius: 4px; padding: 6px 10px 6px;
       font: 12px/1.55 'Courier New', monospace; color: rgba(255,255,255,0.55); box-shadow: 0 4px 16px rgba(0,0,0,0.45); }
     #stats-head { display: flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; }
     #stats-line { white-space: nowrap; }
@@ -251,6 +251,15 @@
 
     /* Whatever a site's backend mounts into #site-slot (see SITE EXTENSION POINT). */
     #site-slot button { width: 100%; margin-bottom: 4px; }
+    /* A site's export, at the bottom of the panel: a button half the panel wide in the panel's yellow,
+       in the type of the model tabs above, with what the export does or did beside it */
+    #site-slot { margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.06); }
+    #site-slot .export-row { display: flex; gap: 8px; align-items: center; }
+    #site-slot button.export-btn { width: 50%; flex: none; margin: 0; padding: 6px 0; font: 9px 'Courier New', monospace; text-transform: uppercase; letter-spacing: 1px;
+      color: rgba(255,200,100,0.85); background: rgba(255,200,100,0.08); border: 1px solid rgba(255,200,100,0.4); border-radius: 2px; cursor: pointer; transition: all 0.15s; }
+    #site-slot button.export-btn:hover { background: rgba(255,200,100,0.16); border-color: rgba(255,200,100,0.7); }
+    #site-slot button.export-btn:disabled { opacity: 0.5; cursor: default; }
+    #site-slot .export-info { flex: 1; min-width: 0; font-size: 9px; color: rgba(255,255,255,0.45); line-height: 1.45; overflow-wrap: anywhere; }
     #site-slot .site-result {
       font-size: 9px; color: rgba(255,255,255,0.35); line-height: 1.4;
       margin-bottom: 6px; max-width: 100%;
@@ -288,7 +297,6 @@
 <div id="sidebar">
     <div id="site-tabs"></div>
     <div id="scene-msg"></div>
-    <div id="site-slot"></div>
     <canvas id="bed-thumb" width="250" height="175" style="width:100%;height:auto;border:1px solid rgba(255,200,100,0.1);border-radius:3px;cursor:grab;"></canvas>
     <div class="ctrl-row" style="justify-content:space-between;">
       <span style="font-size:8px;color:rgba(255,255,255,0.2);">z-scale</span>
@@ -333,6 +341,7 @@
     <div class="ctrl-row"><label>loop <span class="val" id="timeline-dur-val">120s</span></label><input type="range" id="timeline-dur" min="30" max="600" value="120" step="5"></div>
     <div class="ctrl-row"><label>mode</label><button id="toggle-pingpong" class="reset-btn" style="font-size:8px;">loop</button></div>
   </div>
+    <div id="site-slot"></div>
 </div>
 
 <div id="zoom-box"><canvas id="zoom-map"></canvas><div id="zoom-text"></div></div>

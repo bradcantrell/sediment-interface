@@ -62,7 +62,7 @@ async function exportToOpenFOAM() {
   } catch (e) {
     result.innerHTML = '<span style="color:#f66">export failed: ' + e.message + '</span>';
   }
-  btn.textContent = '⬇ EXPORT CASE';
+  btn.textContent = '⬇ export case';
 }
 
 registerBackend({
@@ -76,8 +76,8 @@ registerBackend({
   ],
   mount(slot) {
     slot.innerHTML =
-      '<button id="export-btn">⬇ EXPORT CASE</button>' +
-      '<div id="export-result" class="site-result"></div>';
+      '<div class="export-row"><button id="export-btn" class="export-btn">⬇ export case</button>' +
+      '<div id="export-result" class="export-info">OpenFOAM case of this scene, as a ZIP</div></div>';
     document.getElementById('export-btn').addEventListener('click', exportToOpenFOAM);
   },
 });
