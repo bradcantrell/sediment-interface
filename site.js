@@ -77,7 +77,8 @@ registerBackend({
   mount(slot) {
     slot.innerHTML =
       '<div class="export-row"><button id="export-btn" class="export-btn">⬇ export case</button>' +
-      '<div id="export-result" class="export-info">OpenFOAM case of this scene, as a ZIP</div></div>';
+      '<div class="export-info">OpenFOAM · .zip</div></div>' +
+      '<div id="export-result" class="site-result" style="margin-top:6px;"></div>';
     document.getElementById('export-btn').addEventListener('click', exportToOpenFOAM);
   },
 });
