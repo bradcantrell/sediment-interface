@@ -2034,6 +2034,7 @@ function draw() {
   drawParticles();
   drawObstacles();
   if (!bedMode) drawGhost();
+  if (model.drawOverlay) model.drawOverlay();   // a model's own drawing over the particles
 
   if (showGrid) {
     const k = 1 / viewZ;
@@ -2897,6 +2898,7 @@ function updateTimelineVisibility() {
 //                                     // with resampleBedGrid(layer, ogw, ogh)
 //     pointer(phase, x, y, event) {}, // 'press' | 'drag'; return true to take the pointer
 //     drawUnderlay() {},              // drawn over the bed, under the particles
+//     drawOverlay() {},               // drawn over the particles and the objects
 //     updateToggles() {},             // refresh the model's toggle buttons
 //     viewState() {},                 // the model's own view toggles, saved with the scene
 //     applyViewState(v) {},           // put them back from a saved scene
