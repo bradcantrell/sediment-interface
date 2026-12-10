@@ -155,10 +155,19 @@ const MIN_DEPTH = 0.05;                    // the shallowest water over a submer
 // pond and its spill belong to walls with a height, not to land).
 // Stage 2, steps 1 and 2 of imported surfaces. No page sets a terrain yet (setTerrain is called by checks).
 const TERRAIN_DRY_M = 0.05;
+// The bed's roughness on a terrain, Manning's n (s/m^(1/3)): 0.03 is a natural channel, clean and winding;
+// 0.02 smooth earth, 0.05 weedy or stony. Bed friction takes g n^2 U^2 / h^(4/3) from the flow, so shallow
+// water runs slower: across a section under one slope the speed goes as depth^(2/3). Over one solver step
+// the water travels MAC_ADV |u| cells, and the loss over a distance does not depend on how fast it is
+// covered, so the drag needs no discharge: u / (1 + G |u|), G = g n^2 MAC_ADV cell / h^(4/3) (macRebuild).
+// Without it the water on a shelf ran as fast as in the channel beside it: against OpenFOAM on the
+// Torcello channel the speeds agreed in the mean (0.89 and 0.87 m/s) but only 0.55 cell by cell (2026-12-10).
+const TERRAIN_MANNING = 0.03;
 let terrain = null;
 function setTerrain(t) {
   if (t && (!t.z || t.z.length !== NX * NY)) throw new Error('terrain: z must have NX * NY heights');
   terrain = t ? { z: t.z, cell: t.cell, level: t.level, levelUp: (t.levelUp == null ? t.level : t.levelUp), discharge: t.discharge || 0, dref: 1,
+                  manning: (t.manning == null ? TERRAIN_MANNING : Math.max(0, +t.manning)),
                   inflow: t.inflow ? [Math.min(t.inflow[0], t.inflow[1]), Math.max(t.inflow[0], t.inflow[1])] : null } : null;
   depthDirty = true; solidMaskDirty = true; objSig = null;
   if (mac) mac.built = false;
@@ -520,6 +529,16 @@ function macRebuild() {
       hV[c] = hFace(c, c+W);
     }
   }
+  // bed friction on a terrain (Manning), per face
+  if (terrain && terrain.manning > 0) {
+    if (!M.mnU) { M.mnU = new Float32Array(SIZE); M.mnV = new Float32Array(SIZE); }
+    const G = 9.81 * terrain.manning * terrain.manning * MAC_ADV * terrain.cell, dr = terrain.dref;
+    for (let c = 0; c < SIZE; c++) {
+      M.mnU[c] = openU[c] ? G / Math.pow(Math.max(TERRAIN_DRY_M, hU[c] * dr), 4 / 3) : 0;
+      M.mnV[c] = openV[c] ? G / Math.pow(Math.max(TERRAIN_DRY_M, hV[c] * dr), 4 / 3) : 0;
+    }
+    M.manning = true;
+  } else M.manning = false;
   M.inDeep = 1e-9;                             // the deepest open inflow face
   for (let j = 1; j <= NY; j++) { const c = IX(0, j); if (openU[c] && hU[c] > M.inDeep) M.inDeep = hU[c]; }
   // A p = -div: for each cell, the sum over its open faces of h_f (p_c - p_neighbour). The
@@ -753,6 +772,7 @@ function macDrag() {
         let d = fricDampGrid[gj * GW + gi], h = hU[c];
         if (d !== 1) x *= (h === 1 ? d : Math.pow(d, 1 / Math.max(h, 0.05)));
       }
+      if (M.manning) x /= 1 + M.mnU[c] * Math.abs(x);
       uF[c] = x / (1 + K_OPEN * Math.abs(x) * MAC_ADV / Math.max(1, bU[c]));
     }
   }
@@ -767,6 +787,7 @@ function macDrag() {
         let d = fricDampGrid[gj * GW + gi], h = hV[c];
         if (d !== 1) x *= (h === 1 ? d : Math.pow(d, 1 / Math.max(h, 0.05)));
       }
+      if (M.manning) x /= 1 + M.mnV[c] * Math.abs(x);
       vF[c] = x / (1 + K_OPEN * Math.abs(x) * MAC_ADV / Math.max(1, bV[c]));
     }
   }
@@ -831,7 +852,7 @@ function velocityStep() {
     // On a terrain the edge is not one depth: shallow water comes in slower, as depth^(2/3) (Manning, one
     // slope along the edge), the deepest face at the set speed. (At one speed for every face a shelf
     // beside the channel sent a fast sheet along the edge, 2026-12-10.)
-    const k = terrain ? Math.pow(hU[c] / M.inDeep, 2 / 3) : 1;
+    const k = terrain && !M.evenInflow ? Math.pow(hU[c] / M.inDeep, 2 / 3) : 1;      // evenInflow: a check lets it in at one speed
     uN[c] = openU[c] ? k * (inflowVel + (noise(j * 0.15, simTime * 0.3) - 0.5) * 0.3) : 0;
   }
   // Diffusion, one explicit step (DT * VISC * NX * NY, about 0.06, well inside the explicit
@@ -980,7 +1001,7 @@ function respawnParticle() {
 // terrain is for later). The scene keeps the terrain itself (the heights at the flow cells, to the
 // millimetre), not the mesh: a saved scene opens without the file, but its window cannot be moved.
 const surfUI = { mesh: null, name: '', win: null, placing: false, wasPaused: true, grab: null,
-                 ov: null, ovCanvas: null, ovLevel: NaN, fine: null, bedCanvas: null, bedSig: '', level: 0, levelUp: null, discharge: 0, inflow: null, frame: 0 };
+                 ov: null, ovCanvas: null, ovLevel: NaN, fine: null, bedCanvas: null, bedSig: '', level: 0, levelUp: null, discharge: 0, inflow: null, manning: TERRAIN_MANNING, frame: 0 };
 const SURF_FINE = 3;                      // the display grid, and the cell average, sample each flow cell 3 x 3
 
 function surfNote(text) { const el = document.getElementById('surf-note'); if (el) el.textContent = text; }
@@ -1114,7 +1135,7 @@ function surfApply() {
 // A terrain goes under the river: the bed drawing becomes the terrain's, the bed editor closes, the run starts again.
 function surfStart(z, cell) {
   const U = surfUI;
-  setTerrain({ z, cell, level: U.level, levelUp: U.levelUp, discharge: U.discharge, inflow: U.inflow });
+  setTerrain({ z, cell, level: U.level, levelUp: U.levelUp, discharge: U.discharge, inflow: U.inflow, manning: U.manning });
   model.renderBed = surfRenderBed; model.shownBedZ = terrainShownZ; U.bedSig = '';
   model.bedTotal = (z, x, y) => depoZ(x, y);       // the drawn bed is not on the site: the grains feel the deposit only
   // the site has a true shape: the canvas takes the grid's proportions, so its cells are square on the screen
@@ -1144,7 +1165,7 @@ function surfRemove() {
 function surfRefresh() {
   const U = surfUI;
   if (!terrain) return;
-  terrain.level = U.level; terrain.levelUp = U.levelUp == null ? U.level : U.levelUp; terrain.discharge = U.discharge || 0;
+  terrain.level = U.level; terrain.levelUp = U.levelUp == null ? U.level : U.levelUp; terrain.discharge = U.discharge || 0; terrain.manning = U.manning;
   setTerrainInflow(U.inflow);
   depthDirty = true; solidMaskDirty = true; buildSolidMask(); if (mac) mac.built = false; U.bedSig = '';
   updateBedBuffer();
@@ -1189,7 +1210,7 @@ function surfSyncControls() {
   const len = U.win ? U.win.length : (terrain ? terrain.cell * NX : 0);
   const mm = (v) => String(Math.round(v * 1000) / 1000);          // to the millimetre, so a level read back from the box is the level that was set
   set('surf-length', len ? len.toFixed(1) : ''); set('surf-level', mm(U.level)); set('surf-level-up', U.levelUp == null ? '' : mm(U.levelUp));
-  set('surf-q', U.discharge ? String(U.discharge) : ''); set('surf-in-a', U.inflow ? U.inflow[0].toFixed(1) : ''); set('surf-in-b', U.inflow ? U.inflow[1].toFixed(1) : '');
+  set('surf-q', U.discharge ? String(U.discharge) : ''); set('surf-n', String(U.manning)); set('surf-in-a', U.inflow ? U.inflow[0].toFixed(1) : ''); set('surf-in-b', U.inflow ? U.inflow[1].toFixed(1) : '');
   const ln = document.getElementById('surf-length'); if (ln) ln.disabled = !U.mesh;
 }
 function surfHud() {
@@ -1204,7 +1225,7 @@ function surfHud() {
 function surfState() {
   if (!terrain) return null;
   const U = surfUI;
-  return { name: U.name, cell: terrain.cell, level: U.level, levelUp: U.levelUp, discharge: U.discharge, inflow: U.inflow,
+  return { name: U.name, cell: terrain.cell, level: U.level, levelUp: U.levelUp, discharge: U.discharge, inflow: U.inflow, manning: U.manning,
            nx: NX, ny: NY, z: Array.from(terrain.z, v => (v === v ? Math.round(v * 1000) : null)) };
 }
 function surfRestore(t) {
@@ -1213,6 +1234,7 @@ function surfRestore(t) {
   U.mesh = null; U.win = null; U.fine = null; U.ov = null; U.placing = false;
   U.name = t.name || 'surface'; U.level = +t.level || 0; U.levelUp = t.levelUp == null ? null : +t.levelUp; U.discharge = +t.discharge || 0;
   U.inflow = Array.isArray(t.inflow) ? [+t.inflow[0], +t.inflow[1]] : null;
+  U.manning = t.manning == null ? TERRAIN_MANNING : Math.max(0, +t.manning);
   surfStart(Float32Array.from(t.z, v => (v == null ? NaN : v / 1000)), +t.cell);
   return true;
 }
@@ -1248,7 +1270,7 @@ registerModel({
        <p><b>zone μ</b> and <b>brush r</b> belong to the friction brush, which comes after the toggles. <b>reset</b> puts all of these back.</p>` },
     { id: 'river-surface', after: 'river-physics', target: '#surf-import', title: 'A site of your own', text:
       `<p><b>import surface</b> brings in a site of your own, a surface modeled in Rhino or Blender and saved as an OBJ file in meters. The file is read in your browser and is not uploaded. The whole model appears from above with a window on it. Drag the window onto the stretch you want, turn it with the round handle so the water runs in at the edge drawn bright with an arrow and out at the opposite edge, and set the <b>site length</b> in meters. The grid has the same number of cells whatever the size, so the smaller the site, the finer the detail the river can resolve.</p>
-       <p><b>run on it</b> starts the river on that ground. The <b>water level</b>, in meters on the model's own heights, decides what is wet and what is dry. Set an <b>upstream level</b> higher than the water level and the water surface slopes, for a river that drops along its course. Give it a <b>discharge</b> in cubic meters per second and the line under the settings shows the speeds in meters per second. The two <b>inflow from, to</b> settings are distances in meters along the inflow edge, and the river comes in only between them.</p>
+       <p><b>run on it</b> starts the river on that ground. The <b>water level</b>, in meters on the model's own heights, decides what is wet and what is dry. Set an <b>upstream level</b> higher than the water level and the water surface slopes, for a river that drops along its course. Give it a <b>discharge</b> in cubic meters per second and the line under the settings shows the speeds in meters per second. <b>roughness</b> is how much the bed holds the water back, as Manning's n. A rougher bed slows shallow water more than deep, so more of the river keeps to its channel. The two <b>inflow from, to</b> settings are distances in meters along the inflow edge, and the river comes in only between them.</p>
        <p>The water surface here is a flat or evenly sloping sheet, so it does not pile up behind things the way real water does, and the speeds are an estimate from that simpler surface. The site is saved with the scene in your browser, and <b>export case</b> writes the site at its real size.</p>` },
     { id: 'river-fric', after: 'toggles', target: '#toggle-fric', title: 'Painting roughness', text:
       `<p><b>fric</b> lets you paint rough ground onto the site, like a reed bed, a planted bank or a stretch of riprap. Click it once for <b>fric+</b> and drag on the site to paint roughness on. Click again for <b>fric-</b> to rub it off, and once more to stop painting.</p>
@@ -1274,6 +1296,7 @@ registerModel({
 <div class="ctrl-row"><label>water level (m)</label><input type="number" id="surf-level" step="0.05" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div class="ctrl-row"><label>upstream level (m)</label><input type="number" id="surf-level-up" step="0.05" placeholder="same" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div class="ctrl-row"><label>discharge (m³/s)</label><input type="number" id="surf-q" min="0" step="1" placeholder="none" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
+<div class="ctrl-row"><label>roughness (Manning n)</label><input type="number" id="surf-n" min="0" max="0.2" step="0.005" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div class="ctrl-row"><label>inflow from, to (m)</label><input type="number" id="surf-in-a" min="0" step="1" placeholder="whole" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"><input type="number" id="surf-in-b" min="0" step="1" placeholder="edge" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div id="surf-note" style="font-size:9px;color:rgba(255,255,255,0.45);line-height:1.5;margin:4px 0 2px"></div>
 </div>
@@ -1298,6 +1321,7 @@ registerModel({
         on('surf-level', 'change', () => { const v = num('surf-level'); if (v !== null) { surfUI.level = v; surfRefresh(); } });
         on('surf-level-up', 'change', () => { surfUI.levelUp = num('surf-level-up'); surfRefresh(); });
         on('surf-q', 'change', () => { surfUI.discharge = Math.max(0, num('surf-q') || 0); surfRefresh(); });
+        on('surf-n', 'change', () => { const v = num('surf-n'); surfUI.manning = v === null ? TERRAIN_MANNING : Math.max(0, Math.min(0.2, v)); surfRefresh(); surfSyncControls(); });
         const seg = () => { const a = num('surf-in-a'), b = num('surf-in-b'); surfUI.inflow = (a === null && b === null) ? null : [a === null ? 0 : a, b === null ? 1e9 : b]; surfRefresh(); };
         on('surf-in-a', 'change', seg); on('surf-in-b', 'change', seg);
       }

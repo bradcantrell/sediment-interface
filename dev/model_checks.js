@@ -582,7 +582,7 @@ module.exports = function ({ app, S, check }) {
     app.run("depoGrid.fill(0); rebuildDepthGrid(); globalThis.__d0 = depthGrid ? Float32Array.from(depthGrid) : null");   // the plain river's depths, to come back to
     const run = (fn, level, frames = 150) => { globalThis.__tz = new Float32Array(S().NX * S().NY); const NXv = S().NX;
       for (let j = 0; j < S().NY; j++) for (let i = 0; i < NXv; i++) globalThis.__tz[i + NXv * j] = fn(i + 1, j + 1);
-      app.run(`obstacles = []; friction = 0; fricDirty = true; inflowVel = 2.5; depoGrid.fill(0); setTerrain({ z: globalThis.__tz, cell: 2.5, level: ${level} }); buildSolidMask(); restartFlow(false)`);
+      app.run(`obstacles = []; friction = 0; fricDirty = true; inflowVel = 2.5; depoGrid.fill(0); setTerrain({ z: globalThis.__tz, cell: 2.5, level: ${level}, manning: 0 }); buildSolidMask(); restartFlow(false)`);
       for (let k = 0; k < frames; k++) app.run("simTime += DT; model.step()"); };
     const NX = S().NX, NY = S().NY;
     const colQ = (i) => app.run(`(() => { let q = 0; for (let j = 1; j <= NY; j++) q += mac.hU[IX(${i}, j)] * mac.uF[IX(${i}, j)]; return q; })()`);
@@ -641,7 +641,7 @@ module.exports = function ({ app, S, check }) {
     //    the speed is the same from end to end.
     const fall = (i) => -2 * (i - 0.5) / NX;               // the bed: 0 m at the inflow edge to -2 m at the outflow
     const runT = (t, frames = 200) => { globalThis.__tz = new Float32Array(NX * NY); for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) globalThis.__tz[i + NX * j] = fall(i + 1);
-      globalThis.__tt = Object.assign({ z: globalThis.__tz, cell: 2.5 }, t);
+      globalThis.__tt = Object.assign({ z: globalThis.__tz, cell: 2.5, manning: 0 }, t);
       app.run("obstacles = []; friction = 0; fricDirty = true; inflowVel = 2.5; depoGrid.fill(0); setTerrain(globalThis.__tt); buildSolidMask(); restartFlow(false)");
       for (let q = 0; q < frames; q++) app.run("simTime += DT; model.step()"); };
     const dAt = (i) => app.run(`depthGrid[IX(${i}, 45)] * terrain.dref`);
@@ -661,7 +661,7 @@ module.exports = function ({ app, S, check }) {
     // 8. speeds in metres a second: 90 m3/s through a section 225 m wide and 2 m deep is 0.2 m/s, and four
     //    times that over a rise that leaves 0.5 m of water; with no discharge set the speeds are the solver's
     globalThis.__tz = new Float32Array(NX * NY); for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) globalThis.__tz[i + NX * j] = (i >= 70 && i < 90) ? -0.5 : -2;
-    globalThis.__tt = { z: globalThis.__tz, cell: 2.5, level: 0, discharge: 90 };
+    globalThis.__tt = { z: globalThis.__tz, cell: 2.5, level: 0, discharge: 90, manning: 0 };
     app.run("setTerrain(globalThis.__tt); buildSolidMask(); restartFlow(false)"); for (let q = 0; q < 300; q++) app.run("simTime += DT; model.step()");
     const st = app.run("terrainStats()"), sc = st.scale, vDeep = sc * uAt(30, 45), vRise = sc * uAt(80, 45);
     app.run("terrain.discharge = 0"); const sc0 = app.run("terrainSpeedScale()");
@@ -672,7 +672,7 @@ module.exports = function ({ app, S, check }) {
     //    and 125 m along the 225 m edge. Only those faces bring water, the whole discharge is theirs, the
     //    water spreads to fill the section downstream, and the grains come in where the water does.
     globalThis.__tz = new Float32Array(NX * NY).fill(-2);
-    globalThis.__tt = { z: globalThis.__tz, cell: 2.5, level: 0, discharge: 60, inflow: [125, 50] };
+    globalThis.__tt = { z: globalThis.__tz, cell: 2.5, level: 0, discharge: 60, inflow: [125, 50], manning: 0 };
     app.run("setTerrain(globalThis.__tt); buildSolidMask(); restartFlow(false)"); for (let q = 0; q < 400; q++) app.run("simTime += DT; model.step()");
     const seg = app.run("(() => { let open = 0, first = 0, last = 0; for (let j = 1; j <= NY; j++) if (mac.openU[IX(0, j)]) { open++; if (!first) first = j; last = j; } return [open, first, last]; })()");
     const st9 = app.run("terrainStats()"), qCols = [0, 40, 155].map(colQ), far = [uAt(150, 10), uAt(150, 45), uAt(150, 80)];
@@ -684,6 +684,29 @@ module.exports = function ({ app, S, check }) {
       "terrain: the river can come in through part of the edge, with the whole discharge, and the grains with it",
       `faces ${seg[1]} to ${seg[2]} open (${seg[0]} of ${NY}), ${st9.inflowWidth} m wide, ${st9.discharge.toFixed(1)} m3/s at ${st9.inflowSpeed.toFixed(2)} m/s; discharge by column ${qCols.map(x => x.toFixed(2)).join(", ")}; near the outflow the speed across the section is ${far.map(x => x.toFixed(2)).join(", ")}; grains enter between rows ${ys[0].toFixed(1)} and ${ys[1].toFixed(1)}; with the segment cleared ${openAll} faces open`);
     app.run("setTerrain(null); buildSolidMask(); rebuildDepthGrid()");
+
+    // 9b. bed friction (Manning): a section 4 m deep on one side and 0.5 m on the other, the water let in at one
+    //     speed across it. With no roughness it stays that way; with n = 0.03 the shallow side slows until, far
+    //     down the reach, its speed is (0.5 / 4)^(2/3) = 0.25 of the deep side's, and no water is lost.
+    {
+      const two = (n) => { globalThis.__tz = new Float32Array(NX * NY); for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) globalThis.__tz[i + NX * j] = j < NY / 2 ? -4 : -0.5;
+        globalThis.__tt = { z: globalThis.__tz, cell: 25, level: 0, manning: n };       // 4 km of reach: long enough to come to balance
+        app.run("obstacles = []; friction = 0; fricDirty = true; inflowVel = 2.5; depoGrid.fill(0); setTerrain(globalThis.__tt); buildSolidMask(); restartFlow(false)");
+        for (let q = 0; q < 1500; q++) app.run("simTime += DT; model.step()");
+        return { deep: uAt(140, 20), shal: uAt(140, 70), q: [5, 80, 155].map(colQ), def: app.run("terrain.manning") }; };
+      const smooth = two(0), rough = two(0.03), dflt = app.run("(() => { setTerrain({ z: globalThis.__tz, cell: 25, level: 0 }); return terrain.manning; })()");
+      // without friction the inflow's own depth^(2/3) split is carried down unchanged
+      check(Math.abs(rough.shal / rough.deep - 0.25) < 0.03 && Math.max(...rough.q) - Math.min(...rough.q) < 0.005 * rough.q[0] && dflt === 0.03 && smooth.def === 0,
+        "terrain: bed friction slows shallow water as depth to the two thirds (Manning), and loses none",
+        `n 0.03, 3.5 km down a section 4 m and 0.5 m deep: ${rough.deep.toFixed(2)} and ${rough.shal.toFixed(2)} (ratio ${(rough.shal / rough.deep).toFixed(3)}, 0.250 expected); discharge by column ${rough.q.map(x => x.toFixed(1)).join(", ")}; the default n is ${dflt}`);
+      // and it is the friction that holds the split: let the water in at ONE speed and see it sort itself
+      const even = (n) => { app.run(`setTerrain({ z: globalThis.__tz, cell: 25, level: 0, manning: ${n} }); buildSolidMask(); restartFlow(false); mac.evenInflow = true`);
+        for (let q = 0; q < 1500; q++) app.run("simTime += DT; model.step()"); const r = uAt(140, 70) / uAt(140, 20); app.run("mac.evenInflow = false"); return r; };
+      const eN = even(0.03), e0 = even(0);
+      check(Math.abs(eN - 0.25) < 0.05 && e0 > 0.8, "terrain: let in at one speed, the water sorts itself by depth under bed friction, and not without it",
+        `shallow over deep speed far downstream: ${eN.toFixed(3)} with n 0.03 (0.250 expected), ${e0.toFixed(3)} with none`);
+      app.run("setTerrain(null); buildSolidMask(); rebuildDepthGrid()");
+    }
 
     // 10. the page's side: a mesh is placed, run on, saved with the scene, put back, and removed
     {
