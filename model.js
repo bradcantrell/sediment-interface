@@ -140,9 +140,61 @@ let depthGrid = null, depthDirty = true;
 let depthVersion = 0;                      // counts rebuilds, so the solver knows its face depths are stale
 const MIN_DEPTH = 0.05;                    // the shallowest water over a submerged object (10 cm)
 
+// ── A surface brought in from a modelling program (surface.js), 2026-12-10 ──
+// With a terrain the river runs on real ground. terrain.z is the ground's height in metres at every flow
+// cell (row 0 the window's north edge, NaN where the model has nothing), terrain.cell the cell size in
+// metres, terrain.level the water level. The water surface is still one flat lid at that level, so the
+// depth of a cell is the level less the ground, and ground that stands above the water (or less than
+// TERRAIN_DRY_M under it), and ground the model does not cover, is dry: solid to the flow and to the
+// grains (model.solidCells). Depths go to the solver relative to the deepest water in the window
+// (terrain.dref, metres), since div(h u) = 0 only sees ratios of depth.
+// Deposit lies on the ground at the scale it always had (640 px to 2 m), so the flow answers to it; the
+// drawn bed is left out, the terrain is the bed. An object with its top under the water is raised
+// ground up to that top.
+// There are no ponds on a terrain: water cut off from the outflow by dry ground stands still (a dam's
+// pond and its spill belong to walls with a height, not to land).
+// Stage 2, steps 1 and 2 of imported surfaces. No page sets a terrain yet (setTerrain is called by checks).
+const TERRAIN_DRY_M = 0.05;
+let terrain = null;
+function setTerrain(t) {
+  if (t && (!t.z || t.z.length !== NX * NY)) throw new Error('terrain: z must have NX * NY heights');
+  terrain = t ? { z: t.z, cell: t.cell, level: t.level, discharge: t.discharge || 0, dref: 1 } : null;
+  depthDirty = true; solidMaskDirty = true; objSig = null;
+  if (mac) mac.built = false;
+}
+// the ground under flow cell (i, j), metres, with deposit and submerged objects; NaN where there is none
+function terrainGround(i, j) {
+  const z = terrain.z[(i - 1) + NX * (j - 1)];
+  return z;
+}
+function terrainDry(i, j) { const z = terrainGround(i, j); return !(terrain.level - z >= TERRAIN_DRY_M); }
+function rebuildTerrainDepth() {
+  if (!depthGrid) depthGrid = new Float32Array(SIZE);
+  const M_PER_PX = WATER_DEPTH_M / WATER_DEPTH_PX, T = terrain, qx = cellW / 4, qy = cellH / 4;
+  let hasDepo = false;
+  if (depoGrid) { for (let k = 0; k < depoGrid.length; k++) { if (depoGrid[k] > 0) { hasDepo = true; break; } } }
+  const hm = new Float32Array(SIZE);
+  let deep = 0;
+  for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) {
+    const c = IX(i, j);
+    if (terrainDry(i, j)) { hm[c] = 0; continue; }
+    let z = terrainGround(i, j);
+    if (objHasSub && objSubM[c] > -Infinity) z = Math.max(z, T.level + objSubM[c]);
+    if (hasDepo) { const x = i * cellW, y = j * cellH; z += M_PER_PX * 0.25 * (depoZ(x - qx, y - qy) + depoZ(x + qx, y - qy) + depoZ(x - qx, y + qy) + depoZ(x + qx, y + qy)); }
+    hm[c] = Math.max(TERRAIN_DRY_M, T.level - z);
+    if (hm[c] > deep) deep = hm[c];
+  }
+  T.dref = deep > 0 ? deep : 1;
+  for (let j = 0; j <= NY + 1; j++) for (let i = 0; i <= NX + 1; i++) {
+    const c = IX(Math.min(NX, Math.max(1, i)), Math.min(NY, Math.max(1, j)));      // boundary cells copy their neighbour
+    depthGrid[IX(i, j)] = Math.max(MIN_DEPTH * 0.2, hm[c] / T.dref);
+  }
+}
+
 function rebuildDepthGrid() {
   depthDirty = false;
   depthVersion++;
+  if (terrain) { rebuildTerrainDepth(); return; }
   let hasDepo = false;
   if (depoGrid) { for (let k = 0; k < depoGrid.length; k++) { if (depoGrid[k] > 0) { hasDepo = true; break; } } }
   if (bedPoints.length < 2 && !hasDepo && !objHasSub) { depthGrid = null; return; }
@@ -250,21 +302,21 @@ const WEIR_C = 2.41;
 // Per flow cell, from the active objects: fb, the freeboard of a wall's cell (depth units,
 // the tallest object there), and subTop, the top of submerged objects as a fraction of the
 // depth above the channel floor (0 where there is none). Rebuilt when the objects change.
-let objFb = null, objSub = null, objSig = '', objHasSub = false;
+let objFb = null, objSub = null, objSubM = null, objSig = '', objHasSub = false;   // objSubM: the top of a submerged object, metres from the water surface (negative)
 function riverObjects() {
-  if (!objFb || objFb.length !== SIZE) { objFb = new Float32Array(SIZE); objSub = new Float32Array(SIZE); objSig = null; }
+  if (!objFb || objFb.length !== SIZE) { objFb = new Float32Array(SIZE); objSub = new Float32Array(SIZE); objSubM = new Float32Array(SIZE); objSig = null; }
   const act = obstacles.filter(isObstacleActive);
   const sig = JSON.stringify(act.map(o => [o.type, o.x, o.y, o.w, o.h, o.size, o.rotation, obTop(o), o.points]));
   if (sig === objSig) return false;
   objSig = sig;
   const sub0 = objSub.slice();
-  objFb.fill(0); objSub.fill(0); objHasSub = false;
+  objFb.fill(0); objSub.fill(0); objSubM.fill(-Infinity); objHasSub = false;
   for (const ob of act) {
     const top = obTop(ob);
     if (top > 0) { const fb = top / WATER_DEPTH_M; obstacleCells(ob, (c) => { if (fb > objFb[c]) objFb[c] = fb; }); }
     else {
       const z = Math.max(0, 1 + top / WATER_DEPTH_M);
-      obstacleCells(ob, (c) => { if (z > objSub[c]) objSub[c] = z; });
+      obstacleCells(ob, (c) => { if (z > objSub[c]) objSub[c] = z; if (top > objSubM[c]) objSubM[c] = top; });
       objHasSub = true;
     }
   }
@@ -322,7 +374,7 @@ function macPond() {
   fill(reach, left); fill(out, right);
   pond.fill(0); crest.fill(0);
   let n = 0;
-  for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) { let c = IX(i, j); if (reach[c] && !out[c]) { pond[c] = 1; M.pondCells[n++] = c; } }
+  if (!terrain) for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) { let c = IX(i, j); if (reach[c] && !out[c]) { pond[c] = 1; M.pondCells[n++] = c; } }   // on a terrain, water cut off by dry ground stands still
   const had = M.nPond > 0;
   M.nPond = n; M.weirWidth = 0;
   if (!n) { M.store = 0; M.level = 0; M.head = 0; M.spilling = false; return; }
@@ -408,6 +460,8 @@ function macRebuild() {
       hV[c] = hFace(c, c+W);
     }
   }
+  M.inDeep = 1e-9;                             // the deepest open inflow face
+  for (let j = 1; j <= NY; j++) { const c = IX(0, j); if (openU[c] && hU[c] > M.inDeep) M.inDeep = hU[c]; }
   // A p = -div: for each cell, the sum over its open faces of h_f (p_c - p_neighbour). The
   // inflow face has its speed given, so it holds no pressure; the outflow face sees p = 0 one
   // half cell out (the ghost is -p_c), so it counts twice.
@@ -714,7 +768,11 @@ function velocityStep() {
   // Inflow: the set speed with a little noise along the edge, on the inflow faces.
   for (let j = 1; j <= NY; j++) {
     let c = IX(0, j);
-    uN[c] = openU[c] ? inflowVel + (noise(j * 0.15, simTime * 0.3) - 0.5) * 0.3 : 0;
+    // On a terrain the edge is not one depth: shallow water comes in slower, as depth^(2/3) (Manning, one
+    // slope along the edge), the deepest face at the set speed. (At one speed for every face a shelf
+    // beside the channel sent a fast sheet along the edge, 2026-12-10.)
+    const k = terrain ? Math.pow(hU[c] / M.inDeep, 2 / 3) : 1;
+    uN[c] = openU[c] ? k * (inflowVel + (noise(j * 0.15, simTime * 0.3) - 0.5) * 0.3) : 0;
   }
   // Diffusion, one explicit step (DT * VISC * NX * NY, about 0.06, well inside the explicit
   // limit of 0.25). A closed neighbour stands in the face's own value, so walls are free-slip;
@@ -940,6 +998,8 @@ registerModel({
 
   // The drawn bed or the deposit changed: the flow depth has to be rebuilt.
   bedChanged() { depthDirty = true; },
+  // Dry ground of a terrain is solid to the flow and to the grains.
+  solidCells(sol) { if (terrain) for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) if (terrainDry(i, j)) sol[IX(i, j)] = 1; },
 
   // The canvas changed size. gridResized() is the bed grids being re-derived for it.
   resized() {

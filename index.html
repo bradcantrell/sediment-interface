@@ -801,6 +801,7 @@ function buildSolidMask() {
     if (!obIsSolid(ob)) continue;   // an object the flow passes through (sand, not concrete)
     obstacleCells(ob, (idx) => { solid[idx] = 1; });
   }
+  if (model && model.solidCells) model.solidCells(solid);   // ground of the model's own that the flow cannot cross
 }
 
 function solidMaskIsDynamic() {
@@ -2911,6 +2912,7 @@ function updateTimelineVisibility() {
 //     bedGridsReady() {},             // GW and GH exist; allocate layers on the bed grid
 //     renderBed(g) {},                // draw the whole bed surface into g, replacing the default
 //     isSolid(ob) {},                 // false for an object the flow passes through
+//     solidCells(solid) {},           // mark cells of the model's own as solid (dry ground), after the objects
 //     makeObstacle(type, x, y, rot) {},   // build an object of the model's own kind, or null
 //     key(k) {},                      // a key the interface does not use; return true if taken
 //     help: '4 nourish',              // appended to the key list

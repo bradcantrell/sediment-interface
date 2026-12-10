@@ -571,4 +571,72 @@ module.exports = function ({ app, S, check }) {
     app.setBedPoints(keep.bed); app.run("bedXSections = globalThis.__xs", (globalThis.__xs = keep.xs)); app.rebuildUserBedGrid();
     for (let k = 0; k < 80; k++) app.run("simTime += DT; model.step()");
   }
+
+  // ---------------------------------------------------------------- a terrain: real ground under the river
+  // Imported surfaces, stage 2 steps 1 and 2 (2026-12-10). setTerrain gives the river the ground's height
+  // in metres at every flow cell and a water level; depth is the level less the ground, and ground at or
+  // above the water, or missing, is dry.
+  {
+    const keep = app.run("JSON.stringify({ obs: obstacles, inflow: inflowVel, fric: friction })");
+    app.run("depoGrid.fill(0); rebuildDepthGrid(); globalThis.__d0 = depthGrid ? Float32Array.from(depthGrid) : null");   // the plain river's depths, to come back to
+    const run = (fn, level, frames = 150) => { globalThis.__tz = new Float32Array(S().NX * S().NY); const NXv = S().NX;
+      for (let j = 0; j < S().NY; j++) for (let i = 0; i < NXv; i++) globalThis.__tz[i + NXv * j] = fn(i + 1, j + 1);
+      app.run(`obstacles = []; friction = 0; fricDirty = true; inflowVel = 2.5; depoGrid.fill(0); setTerrain({ z: globalThis.__tz, cell: 2.5, level: ${level} }); buildSolidMask(); restartFlow(false)`);
+      for (let k = 0; k < frames; k++) app.run("simTime += DT; model.step()"); };
+    const NX = S().NX, NY = S().NY;
+    const colQ = (i) => app.run(`(() => { let q = 0; for (let j = 1; j <= NY; j++) q += mac.hU[IX(${i}, j)] * mac.uF[IX(${i}, j)]; return q; })()`);
+    const uAt = (i, j) => app.run(`u[IX(${i}, ${j})]`), vAt = (i, j) => app.run(`v[IX(${i}, ${j})]`);
+
+    // 1. level ground: one depth everywhere, so the river runs as it does with no bed at all
+    run(() => -2, 0);
+    const flat = [uAt(40, 20), uAt(80, 45), uAt(120, 70)], dref = app.run("terrain.dref");
+    check(Math.abs(dref - 2) < 1e-6 && flat.every(x => Math.abs(x - 2.5) < 0.2), "terrain: level ground 2 m under the water runs as a plain channel",
+      `deepest water ${dref.toFixed(2)} m, speed ${flat.map(x => x.toFixed(2)).join(", ")} (inflow 2.5)`);
+
+    // 2. a rise right across the channel: 4 m of water, 1 m over the rise, so four times the speed over it
+    run((i) => (i > 70 && i <= 90) ? -1 : -4, 0, 300);
+    const deepU = uAt(30, 45), riseU = uAt(80, 45), qs = [5, 60, 80, 100, 155].map(colQ);
+    check(Math.abs(riseU / deepU - 4) < 0.25 && Math.max(...qs) - Math.min(...qs) < 0.005 * qs[0], "terrain: over a rise the water speeds up by the ratio of the depths, and none is lost",
+      `speed ${deepU.toFixed(2)} in 4 m, ${riseU.toFixed(2)} in 1 m (ratio ${(riseU / deepU).toFixed(2)}); discharge by column ${qs.map(x => x.toFixed(3)).join(", ")}`);
+
+    // 3. the water level decides what is dry: an island 0.5 m high is dry at level 0 and under water at level 1,
+    //    and ground the model does not cover (NaN) is dry at any level
+    const island = (i, j) => (j <= 4 ? NaN : (i > 60 && i <= 100 && j > 30 && j <= 60) ? 0.5 : -2);
+    run(island, 0);
+    const dry0 = app.run("(() => { let n = 0; for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) n += solid[IX(i, j)]; return n; })()");
+    const inIsland = Math.hypot(uAt(80, 45), vAt(80, 45)), q0 = [5, 80, 155].map(colQ), beside = uAt(80, 15);
+    run(island, 1);
+    const dry1 = app.run("(() => { let n = 0; for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) n += solid[IX(i, j)]; return n; })()");
+    const over = uAt(80, 45);
+    check(dry0 === 40 * 30 + 4 * NX && dry1 === 4 * NX && inIsland === 0 && beside > 2.6 && over > 2.6 && Math.max(...q0) - Math.min(...q0) < 0.005 * q0[0],
+      "terrain: ground above the water is dry and the river goes round it; raise the water and it runs over; ground the model lacks stays dry",
+      `${dry0} dry cells at level 0 (island 1200 + 4 uncovered rows), ${dry1} at level 1; speed on the island ${inIsland}, beside it ${beside.toFixed(2)}, over it when under water ${over.toFixed(2)}`);
+
+    // 4. water cut off by dry ground stands still, and is not a dam's pond
+    run((i, j) => (i > 50 && i <= 110 && j > 20 && j <= 70 && !(i > 60 && i <= 100 && j > 30 && j <= 60)) ? 1 : -2, 0);
+    const pool = Math.hypot(uAt(80, 45), vAt(80, 45)), ponds = app.run("mac.nPond"), wetPool = app.run("solid[IX(80, 45)]");
+    check(pool === 0 && ponds === 0 && wetPool === 0, "terrain: a pool ringed by dry ground stands still and does not fill like a dam's pond", `speed in the pool ${pool}, pond cells ${ponds}`);
+
+    // 5. the inflow by depth: across a section 4 m deep on one side and 0.5 m on the other, the shallow side
+    //    comes in slower by (0.5 / 4)^(2/3) = 0.25
+    run((i, j) => (j <= NY / 2 ? -4 : -0.5), 0, 60);
+    const fin = app.run("[mac.uF[IX(0, 20)], mac.uF[IX(0, 70)]]");
+    check(Math.abs(fin[0] - 2.5) < 0.2 && Math.abs(fin[1] / fin[0] - 0.25) < 0.03, "terrain: shallow water comes in slower, as depth to the two thirds",
+      `inflow ${fin[0].toFixed(2)} in 4 m, ${fin[1].toFixed(2)} in 0.5 m (ratio ${(fin[1] / fin[0]).toFixed(3)}, 0.250 expected)`);
+
+    // 6. deposit lies on the ground and takes depth away; taking the terrain off puts the plain river back
+    run(() => -1, 0, 20);
+    const d0 = app.run("depthGrid[IX(80, 45)] * terrain.dref");
+    app.run("depoGrid.fill(64); model.bedChanged(); rebuildDepthGrid()");
+    const d1 = app.run("depthGrid[IX(80, 45)] * terrain.dref");
+    app.run("depoGrid.fill(0); setTerrain(null); buildSolidMask(); rebuildDepthGrid()");
+    const back = app.run("[(() => { const a = globalThis.__d0; if (!a || !depthGrid) return a === null && depthGrid === null; for (let c = 0; c < a.length; c++) if (a[c] !== depthGrid[c]) return false; return true; })(), (() => { let n = 0; for (const x of solid) n += x; return n; })()]");
+    check(Math.abs(d0 - 1) < 1e-6 && Math.abs((d0 - d1) - 0.2) < 0.01 && back[0] === true && back[1] === 0, "terrain: deposit takes depth off the water at its usual scale, and removing the terrain restores the plain river",
+      `1 m of water, ${d1.toFixed(3)} m with 64 px (0.2 m) of deposit; without the terrain: depths as before ${back[0]}, ${back[1]} solid cells`);
+
+    const k = JSON.parse(keep);
+    globalThis.__obs = k.obs;
+    app.run(`obstacles = globalThis.__obs; friction = ${k.fric}; fricDirty = true; inflowVel = ${k.inflow}; solidMaskDirty = true; buildSolidMask(); restartFlow(false)`);
+    for (let q = 0; q < 80; q++) app.run("simTime += DT; model.step()");
+  }
 };

@@ -656,6 +656,10 @@ try {
     app.setObstacles([ob]);
     const solidN = withHook(m, "isSolid", () => true, count), softN = withHook(m, "isSolid", () => false, count);
     check(solidN > 50 && softN === 0, "an object the model calls not solid is left out of the flow's obstacle mask", `${solidN} cells when solid, ${softN} when not`);
+    // solidCells: a model adds solid cells of its own (dry ground) after the objects
+    const ownN = withHook(m, "isSolid", () => true, () => withHook(m, "solidCells", (sol) => { sol[app.run("IX(3, 3)")] = 1; sol[app.run("IX(4, 3)")] = 1; }, count));
+    const noneN = withHook(m, "isSolid", () => true, () => withHook(m, "solidCells", undefined, count));
+    check(ownN === solidN + 2 && noneN === solidN, "a model can mark cells of its own as solid, after the objects", `${ownN} cells with two of the model's, ${noneN} without the hook`);
 
     app.setObstacles([]);
     const made = withHook(m, "makeObstacle", (type, x, y) => type === "__kind" ? { type: "rect", kind: "__kind", x, y, w: 10, h: 10, rotation: 0, clips: [{ start: 0, dur: Infinity }] } : null, () => {
