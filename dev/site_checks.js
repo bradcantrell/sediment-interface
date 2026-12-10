@@ -145,28 +145,52 @@ module.exports = function ({ app, S, check, ROOT }) {
     // On an imported surface the case is the site at its real size (2026-12-10). A terrain 400 m long with
     // 2.5 m cells: a channel 100 m wide whose bed is at -3 m, banks at +1 m, the water at 0 m, 120 m3/s.
     {
-      const nx = 160, ny = 90, tz = [];
-      for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) tz.push(Math.abs((j + 0.5) * 2.5 - 112.5) < 50 ? -3000 : 1000);
-      const cw = 1620, ch = 920;                          // 162 x 92 cells of 10 px
-      const tc = gen.generateCase({ width: cw, height: ch, obstacles: [{ type: "circle", x: 800, y: 460, w: 40, h: 40, size: 40, rotation: 0, top: -1 }], bed_profile: [], bed_xsections: [], inflow: 2.5,
-        terrain: { z: tz, nx, ny, cell: 2.5, level: 0, levelUp: 0.4, discharge: 120, inflow: [60, 160] } });
+      const nx = 160, ny = 90, cw = 1620, ch = 920;       // 162 x 92 cells of 10 px
+      const inChan = (j) => Math.abs((j + 0.5) * 2.5 - 112.5) < 50;
+      const grid = (bedAt) => { const tz = []; for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) tz.push(inChan(j) ? Math.round(1000 * bedAt(i)) : 1000); return tz; };
+      const make = (tz, t) => gen.generateCase({ width: cw, height: ch, obstacles: [{ type: "circle", x: 800, y: 460, w: 40, h: 40, size: 40, rotation: 0, top: -1 }], bed_profile: [], bed_xsections: [], inflow: 2.5,
+        terrain: Object.assign({ z: tz, nx, ny, cell: 2.5, level: 0, levelUp: null, discharge: 120, inflow: null }, t) });
+      const verts = (c, f) => [...file(c, f).matchAll(/vertex\s+(\S+)\s+(\S+)\s+(\S+)/g)].map(q => [+q[1], +q[2], +q[3]]);
+      const lowest = (a) => a.reduce((p, q) => Math.min(p, q), Infinity), highest = (a) => a.reduce((p, q) => Math.max(p, q), -Infinity);   // too many vertices to spread
+
+      // a level surface, the whole edge
+      const tc = make(grid(() => -3), {});
       const m = tc.meta, t = m.terrain, bm = file(tc, "system/blockMeshDict"), U = file(tc, "0/U"), rd = file(tc, "README.md");
-      const bedZ = [...file(tc, "constant/triSurface/bed.stl").matchAll(/vertex\s+(\S+)\s+(\S+)\s+(\S+)/g)].map(q => [+q[1], +q[2], +q[3]]);
-      const lowest = (a) => a.reduce((p, q) => Math.min(p, q), Infinity);          // too many vertices to spread into Math.min
-      const zs = bedZ.map(q => q[2]), chan = bedZ.filter(q => Math.abs(q[1] - 115) < 30).map(q => q[2]), bank = bedZ.filter(q => q[1] < 30).map(q => q[2]);
-      const obTop = Math.max(...[...file(tc, "constant/triSurface/obstacle0.stl").matchAll(/vertex\s+\S+\s+\S+\s+(\S+)/g)].map(q => +q[1]));
-      // the mesh is made stretched upward (zx: 405 m / 200 cells = 2.03 m wide, 3.3 m / 32 = 0.10 m tall, so 10 times)
+      const bedV = verts(tc, "constant/triSurface/bed.stl"), zs = bedV.map(q => q[2]), chan = bedV.filter(q => Math.abs(q[1] - 115) < 30).map(q => q[2]), bank = bedV.filter(q => q[1] < 30).map(q => q[2]);
+      const obTop = highest(verts(tc, "constant/triSurface/obstacle0.stl").map(q => q[2]));
+      // the mesh is made stretched upward (zx: 405 m / 200 cells = 2.03 m wide, 3.3 m / 32 = 0.10 m tall, so 20 times)
       // and Allrun squashes it back; everything in the mesh is in stretched z
       const zx = t.zx, al = file(tc, "Allrun");
-      check(zx === 10 && near(m.domainW, 405, 1e-9) && near(m.domainH, 230, 1e-9) && near(m.domainD, 3.3, 1e-9) && /\(405\.0000 230\.0000 33\.0000\)/.test(bm)
-            && /step transformPoints "scale=\(1 1 0\.1\)"\nstep foamRun/.test(al)
-            && near(t.uIn, 120 / 300, 1e-9) && new RegExp("\\(" + "0.4" + " 0 0\\)").test(U)
+      check(zx === 20 && near(m.domainW, 405, 1e-9) && near(m.domainH, 230, 1e-9) && near(m.domainD, 3.3, 1e-9) && /\(405\.0000 230\.0000 66\.0000\)/.test(bm)
+            && /step transformPoints "scale=\(1 1 0\.05\)"\nstep foamRun/.test(al)
+            && near(t.uIn, 120 / 300, 1e-9) && /\(0\.4 0 0\)/.test(U)
             && chan.every(z => near(z, 0.3 * zx, 1e-6)) && bank.every(z => z > (3.3 + 0.29) * zx) && near(lowest(zs), 0.3 * zx, 1e-6)
             && near(obTop, 2.3 * zx, 1e-6) && m.locationInMesh[2] > 0.3 * zx && m.locationInMesh[2] < 3.3 * zx && Math.abs(m.locationInMesh[1] - 115) < 50
-            && /sloping water surface/.test(rd) && /part of the inflow edge/.test(rd) && /120 m3\/s/.test(rd),
+            && m.nObstacles === 1 && t.closers === 0 && /120 m3\/s/.test(rd),
         "on an imported surface the case is the site at its real size: the box, the terrain as the bed, the land above the lid, the inlet from the discharge",
-        `${m.domainW} x ${m.domainH} x ${m.domainD.toFixed(2)} m, meshed ${zx} times taller and squashed back; channel bed ${(chan[0] / zx).toFixed(2)} m above the floor, banks ${(lowest(bank) / zx).toFixed(2)} m (lid ${m.domainD.toFixed(2)}); inlet ${t.uIn.toFixed(3)} m/s; object top ${(obTop / zx).toFixed(2)} m; seed ${m.locationInMesh.map(v => v.toFixed(1)).join(", ")}; README notes the slope and the partial inflow`);
-      let threw = null; try { gen.generateCase({ width: cw, height: ch, obstacles: [], bed_profile: [], bed_xsections: [], terrain: { z: tz, nx, ny, cell: 2.5, level: -4, discharge: 0 } }); } catch (e) { threw = e; }
+        `${m.domainW} x ${m.domainH} x ${m.domainD.toFixed(2)} m, meshed ${zx} times taller and squashed back; channel bed ${(chan[0] / zx).toFixed(2)} m above the floor, banks ${(lowest(bank) / zx).toFixed(2)} m (lid ${m.domainD.toFixed(2)}); inlet ${t.uIn.toFixed(3)} m/s; object top ${(obTop / zx).toFixed(2)} m; seed ${m.locationInMesh.map(v => v.toFixed(1)).join(", ")}`);
+
+      // a sloping surface: the bed falls 0.4 m along the reach and so does the water, 3 m deep all along. The case
+      // is drawn in depth under the surface, so its bed is level, 3 m under the lid, and its box as deep as before.
+      const sl = make(grid((i) => -3 + 0.4 * (1 - (i + 0.5) / nx)), { levelUp: 0.4 });
+      const slChan = verts(sl, "constant/triSurface/bed.stl").filter(q => Math.abs(q[1] - 115) < 30 && q[0] > 10 && q[0] < 395).map(q => q[2] / sl.meta.terrain.zx);
+      check(sl.meta.terrain.sloped && near(sl.meta.domainD, 3.3, 1e-3) && near(lowest(slChan), 0.3, 2e-3) && near(highest(slChan), 0.3, 2e-3) && near(sl.meta.terrain.uIn, 0.4, 1e-3) && /drawn in depth under that surface/.test(file(sl, "README.md")),
+        "a sloping water surface is carried as depth: the case's bed lies as far under its lid as the site's bed under its water",
+        `bed falling 0.4 m under a surface falling 0.4 m: ${sl.meta.domainD.toFixed(3)} m deep box, channel bed ${lowest(slChan).toFixed(3)} to ${highest(slChan).toFixed(3)} m above the floor, inlet ${sl.meta.terrain.uIn.toFixed(3)} m/s`);
+
+      // the river let in between 60 m and 160 m along the inflow edge: 39 of the channel's 40 rows, the rest of
+      // the edge closed by two wall slabs across the inlet plane, the discharge through the open part
+      const pt = make(grid(() => -3), { inflow: [60, 160] }), pm = pt.meta.terrain;
+      const slabs = [1, 2].map(k => verts(pt, `constant/triSurface/obstacle${k}.stl`));
+      const yr = slabs.map(v => [lowest(v.map(q => q[1])), highest(v.map(q => q[1]))]), xr = [lowest(slabs[0].map(q => q[0])), highest(slabs[0].map(q => q[0]))];
+      // canvas y runs down from the north edge: 60 m along is domain y = 230 - 2.5 - 60 = 167.5, 160 m along is 67.5
+      check(pm.partInflow && pm.closers === 2 && pt.meta.nObstacles === 1 && near(pm.inflowWidth, 97.5, 1e-9) && near(pm.uIn, 120 / 292.5, 1e-9)
+            && near(yr[0][0], 167.5, 1e-6) && near(yr[0][1], 230, 1e-6) && near(yr[1][0], 0, 1e-6) && near(yr[1][1], 67.5, 1e-6) && xr[0] < 0 && xr[1] > 1.5 && xr[1] < 3
+            && highest(slabs[0].map(q => q[2])) > 66 && /closed by wall/.test(file(pt, "README.md")),
+        "an inflow through part of the edge is carried: the rest of the inlet plane is walled off and the discharge goes through the open part",
+        `open ${pm.inflowWidth} m of the edge at ${pm.uIn.toFixed(3)} m/s; walls over y ${yr[0].map(v => v.toFixed(1)).join("..")} and ${yr[1].map(v => v.toFixed(1)).join("..")} m, x ${xr.map(v => v.toFixed(2)).join("..")} m`);
+
+      let threw = null; try { make(grid(() => -3), { level: -4, discharge: 0 }); } catch (e) { threw = e; }
       check(threw && /under the lowest ground/.test(threw.message), "a terrain with its water under the ground is refused", threw ? threw.message : "no error");
     }
   }

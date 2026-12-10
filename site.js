@@ -60,7 +60,7 @@ async function exportToOpenFOAM() {
     URL.revokeObjectURL(url);
     const tm = meta.terrain;
     const what = meta.nObstacles + ' obstacle(s)' + (tm ? ' on the terrain, ' + meta.domainW.toFixed(0) + ' x ' + meta.domainH.toFixed(0) + ' m, inlet ' + tm.uIn.toFixed(2) + ' m/s' : (meta.hasBed ? ' + bed' : ''));
-    const run = exportRunHint(meta) + (tm && (tm.sloped || tm.partInflow) ? ' Not carried into the case: ' + [tm.sloped ? 'the sloping water surface' : '', tm.partInflow ? 'the partial inflow' : ''].filter(Boolean).join(' and ') + ' (see its README).' : '');
+    const run = exportRunHint(meta) + (tm && tm.sloped ? ' The case is drawn in depth under the sloping surface (see its README).' : '');
     result.innerHTML = 'exported ' + what + ' → sediment-openfoam-case.zip<br><span style="color:#888">' + run + '</span>';
   } catch (e) {
     result.innerHTML = '<span style="color:#f66">export failed: ' + e.message + '</span>';
