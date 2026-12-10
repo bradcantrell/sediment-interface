@@ -708,6 +708,52 @@ module.exports = function ({ app, S, check }) {
       app.run("setTerrain(null); buildSolidMask(); rebuildDepthGrid()");
     }
 
+    // 11. openings on any edge (stage 3): level ground 2 m under the water, 2.5 m cells (400 m by 225 m)
+    {
+      const open = (list, frames = 400, z = -2) => { globalThis.__tz = new Float32Array(NX * NY).fill(z);
+        globalThis.__tt = { z: globalThis.__tz, cell: 2.5, level: 0, manning: 0, openings: list };
+        app.run("obstacles = []; friction = 0; fricDirty = true; inflowVel = 2.5; depoGrid.fill(0); setTerrain(globalThis.__tt); buildSolidMask(); restartFlow(false)");
+        for (let q = 0; q < frames; q++) app.run("simTime += DT; model.step()"); return app.run("terrainStats()"); };
+      const rowQ = (j) => app.run(`(() => { let q = 0; for (let i = 1; i <= NX; i++) q += mac.hV[IX(i, ${j})] * mac.vF[IX(i, ${j})]; return q; })()`);
+      const finite = () => app.run("(() => { for (let c = 0; c < SIZE; c++) if (!isFinite(u[c]) || !isFinite(v[c])) return false; return true; })()");
+
+      // the river turned round: in at the east edge, out at the west
+      open([{ edge: 'E', kind: 'in' }, { edge: 'W', kind: 'out' }]);
+      const back = [uAt(20, 20), uAt(80, 45), uAt(140, 70)], qb = [0, 80, NX].map(colQ);
+      // and from the north edge to the south
+      open([{ edge: 'N', kind: 'in' }, { edge: 'S', kind: 'out' }]);
+      const down = [vAt(20, 20), vAt(80, 45), vAt(140, 70)], qd = [0, 45, NY].map(rowQ), across = Math.abs(uAt(80, 45));
+      check(back.every(x => Math.abs(x + 2.5) < 0.2) && qb.every(q => Math.abs(q / qb[0] - 1) < 0.005) && qb[0] < 0
+            && down.every(x => Math.abs(x - 2.5) < 0.2) && qd.every(q => Math.abs(q / qd[0] - 1) < 0.005) && across < 0.05 && finite(),
+        "openings: the river can run from any edge to any other, east to west and north to south as well as it runs west to east",
+        `east to west: speed ${back.map(x => x.toFixed(2)).join(", ")}, discharge by column ${qb.map(x => x.toFixed(2)).join(", ")}; north to south: speed ${down.map(x => x.toFixed(2)).join(", ")}, discharge by row ${qd.map(x => x.toFixed(2)).join(", ")}`);
+
+      // a tributary: 60 m3/s in at the west edge, 30 m3/s in through 50 m of the north edge (150 to 200 m along it),
+      // all of it out at the east. Upstream of the tributary the river carries 60, downstream 90.
+      const tr = open([{ edge: 'W', kind: 'in', q: 60 }, { edge: 'N', kind: 'in', a: 150, b: 200, q: 30 }, { edge: 'E', kind: 'out' }], 800);
+      const up = colQ(30) * tr.scale * 2 * 2.5, dn = colQ(140) * tr.scale * 2 * 2.5, nIn = app.run("mac.bIn.filter(f => !f[1]).length");
+      const ys = app.run("(() => { let n = 0, top = 0; for (let k = 0; k < 2000; k++) { const p = spawnParticle(); if (p.y < 3 * cellH && p.x > 61 * cellW && p.x < 81 * cellW && p.vy > 0) top++; n++; } return top / n; })()");
+      check(Math.abs(tr.discharge - 90) < 1e-6 && Math.abs(tr.openings[0] - 60) < 0.6 && Math.abs(tr.openings[1] - 30) < 0.3 && Math.abs(tr.openings[2] + 90) < 0.9
+            && Math.abs(up - 60) < 0.6 && Math.abs(dn - 90) < 0.9 && nIn === 20 && Math.abs(ys - 1 / 3) < 0.05 && finite(),
+        "openings: a tributary brings its own discharge in through another edge, and the river below it carries both",
+        `through the openings ${tr.openings.map(x => x.toFixed(1)).join(", ")} m3/s (60 and 30 in, 90 out); the river carries ${up.toFixed(1)} above the tributary and ${dn.toFixed(1)} below; ${nIn} faces of the north edge open; ${(100 * ys).toFixed(0)}% of the grains come in with the tributary`);
+
+      // two ways out: in at the west, out at the east and through the south edge between 250 and 350 m. What comes in goes out.
+      const two = open([{ edge: 'W', kind: 'in', q: 80 }, { edge: 'E', kind: 'out' }, { edge: 'S', kind: 'out', a: 250, b: 350 }], 800);
+      check(Math.abs(two.openings[0] - 80) < 0.8 && two.openings[1] < -5 && two.openings[2] < -5 && Math.abs(two.openings[0] + two.openings[1] + two.openings[2]) < 0.5 && finite(),
+        "openings: with two ways out the water divides between them and none is lost",
+        `in ${two.openings[0].toFixed(1)} m3/s, out ${(-two.openings[1]).toFixed(1)} at the east edge and ${(-two.openings[2]).toFixed(1)} through the south, sum ${(two.openings[0] + two.openings[1] + two.openings[2]).toFixed(2)}`);
+
+      // no way out: nothing flows, and nothing breaks
+      const shut = open([{ edge: 'W', kind: 'in', q: 50 }], 30), still = app.run("(() => { let m = 0; for (let c = 0; c < SIZE; c++) m = Math.max(m, Math.abs(u[c]), Math.abs(v[c])); return m; })()");
+      check(still === 0 && finite() && app.run("mac.bIn.length") === 0, "openings: with no way out nothing flows", `fastest speed ${still}, inflow faces open ${app.run("mac.bIn.length")}`);
+
+      // with no list the terrain is as it was: in across the west edge, out across the east
+      const plain = open(null, 100), dflt = app.run("[mac.bIn.length, mac.bOut.length, mac.bIn.every(f => f[1] === 1 && f[2] === 1), mac.bOut.every(f => f[1] === 1 && f[2] === -1)]");
+      check(dflt[0] === NY && dflt[1] === NY && dflt[2] && dflt[3] && Math.abs(uAt(80, 45) - 2.5) < 0.2, "openings: with none named the river comes in across the west edge and leaves across the east", `${dflt[0]} inflow faces, ${dflt[1]} outflow faces`);
+      app.run("setTerrain(null); buildSolidMask(); rebuildDepthGrid()");
+    }
+
     // 10. the page's side: a mesh is placed, run on, saved with the scene, put back, and removed
     {
       globalThis.SURFACE = require('../surface.js');

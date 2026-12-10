@@ -166,11 +166,12 @@ const TERRAIN_MANNING = 0.03;
 let terrain = null;
 function setTerrain(t) {
   if (t && (!t.z || t.z.length !== NX * NY)) throw new Error('terrain: z must have NX * NY heights');
-  terrain = t ? { z: t.z, cell: t.cell, level: t.level, levelUp: (t.levelUp == null ? t.level : t.levelUp), discharge: t.discharge || 0, dref: 1,
+  terrain = t ? { z: t.z, cell: t.cell, level: t.level, levelUp: (t.levelUp == null ? t.level : t.levelUp), discharge: t.discharge || 0, dref: 1, openings: null,
                   manning: (t.manning == null ? TERRAIN_MANNING : Math.max(0, +t.manning)),
                   inflow: t.inflow ? [Math.min(t.inflow[0], t.inflow[1]), Math.max(t.inflow[0], t.inflow[1])] : null } : null;
   depthDirty = true; solidMaskDirty = true; objSig = null;
   if (mac) mac.built = false;
+  if (t && t.openings) setTerrainOpenings(t.openings);
 }
 // the ground under flow cell (i, j), metres, with deposit and submerged objects; NaN where there is none
 function terrainGround(i, j) {
@@ -187,6 +188,43 @@ function terrainDry(i, j) { const z = terrainGround(i, j); return !(terrainLevel
 // terrain.inflow = [a, b], metres along that edge from its north end, only the faces between a and b are
 // open: a site whose river enters through part of the edge, the rest being still water or another body.
 // Water behind the closed part of the edge is still in the flow, it just brings nothing in.
+// Openings (imported surfaces, stage 3, 2026-12-11): water may come in and go out through any of the four
+// edges. terrain.openings is a list of { edge: 'W' | 'E' | 'N' | 'S', a, b, kind: 'in' | 'out', q }: a and b
+// are metres along that edge (from its north end on W and E, from its west end on N and S; left out, the
+// whole edge) and q, on an inflow, its discharge in m3/s. With no list the river comes in at the west edge
+// (through terrain.inflow if that is set) and leaves at the east, as it always has. With a list, only what
+// it names is open; there must be a way out, or nothing flows. When every inflow has a discharge the water
+// is shared between them by it and the total is their sum; otherwise each takes what its section carries
+// and the total is terrain.discharge.
+// edgeKind(edge, n): 0 closed, 1 inflow, 2 outflow, and the opening's index, for face n (1-based) of an edge.
+function terrainEdgeKind(edge, n) {
+  const T = terrain;
+  terrainEdgeKind.k = 0;
+  if (!T || !T.openings) {
+    if (edge === 'W') return terrainInflowOpen(n) ? 1 : 0;
+    return edge === 'E' ? 2 : 0;
+  }
+  const y = (n - 0.5) * T.cell;
+  for (let k = 0; k < T.openings.length; k++) {
+    const o = T.openings[k];
+    if (o.edge !== edge) continue;
+    const a = o.a == null ? -Infinity : Math.min(o.a, o.b == null ? Infinity : o.b), b = o.b == null ? Infinity : Math.max(o.a == null ? -Infinity : o.a, o.b);
+    if (y >= a && y <= b) { terrainEdgeKind.k = k; return o.kind === 'out' ? 2 : 1; }
+  }
+  return 0;
+}
+function setTerrainOpenings(list) {
+  if (!terrain) return;
+  terrain.openings = list && list.length ? list.map(o => ({ edge: o.edge, a: o.a == null ? null : +o.a, b: o.b == null ? null : +o.b, kind: o.kind === 'out' ? 'out' : 'in', q: +o.q > 0 ? +o.q : 0 })) : null;
+  if (mac) mac.built = false;
+}
+// The discharge the terrain is given, m3/s: the inflows' own when each has one, else terrain.discharge.
+function terrainDischarge() {
+  const T = terrain; if (!T) return 0;
+  const ins = T.openings ? T.openings.filter(o => o.kind !== 'out') : [];
+  if (ins.length && ins.every(o => o.q > 0)) return ins.reduce((p, o) => p + o.q, 0);
+  return T.discharge || 0;
+}
 function terrainInflowOpen(j) {
   const T = terrain;
   if (!T || !T.inflow) return true;
@@ -201,28 +239,37 @@ function setTerrainInflow(seg) {
 // Speeds in metres a second. The solver runs at the pace the page shows (the inflow speed it is given);
 // with a discharge (m3/s) every speed is scaled so that the water entering carries exactly that much:
 // terrainSpeedScale() times u, v or a face speed is m/s. With no discharge set the scale is 1.
+// the water coming in through the inflow faces, in solver units (speed x relative depth, summed), and their section
+function terrainInflowSum() {
+  const M = mac; let q = 0, area = 0, width = 0;
+  for (const f of M.bIn || []) { const h = f[1] ? M.hU[f[0]] : M.hV[f[0]], sp = Math.abs(f[1] ? M.uF[f[0]] : M.vF[f[0]]); q += sp * h; area += h * terrain.dref * terrain.cell; width += terrain.cell; }
+  return { q, area, width };
+}
 function terrainSpeedScale() {
-  const T = terrain, M = mac;
-  if (!T || !M || !M.built || !(T.discharge > 0)) return 1;
-  let q = 0;
-  for (let j = 1; j <= NY; j++) { const c = IX(0, j); if (M.openU[c]) q += M.uF[c] * M.hU[c]; }
-  q *= T.dref * T.cell;                        // solver speed x depth (m) x width (m)
-  return q > 0 ? T.discharge / q : 1;
+  const T = terrain, M = mac, Q = terrainDischarge();
+  if (!T || !M || !M.built || !(Q > 0)) return 1;
+  const q = terrainInflowSum().q * T.dref * T.cell;      // solver speed x depth (m) x width (m)
+  return q > 0 ? Q / q : 1;
 }
 // What the page reports: the discharge, the wetted inflow section, mean and fastest speeds, the share under water.
 function terrainStats() {
   const T = terrain, M = mac;
   if (!T || !M || !M.built) return null;
-  const k = terrainSpeedScale();
-  let area = 0, width = 0, wet = 0, fast = 0, sum = 0, n = 0;
-  for (let j = 1; j <= NY; j++) { const c = IX(0, j); if (M.openU[c]) { area += M.hU[c] * T.dref * T.cell; width += T.cell; } }
+  const k = terrainSpeedScale(), inn = terrainInflowSum();
+  let wet = 0, fast = 0, sum = 0, n = 0;
   for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) {
     const c = IX(i, j); if (!solid[c]) wet++;
     if (M.active[c]) { const sp = k * Math.hypot(u[c], v[c]); sum += sp; n++; if (sp > fast) fast = sp; }
   }
-  let qIn = 0; for (let j = 1; j <= NY; j++) { const c = IX(0, j); if (M.openU[c]) qIn += M.uF[c] * M.hU[c]; }
-  return { discharge: k * qIn * T.dref * T.cell, inflowArea: area, inflowWidth: width, inflowSpeed: area > 0 ? k * qIn * T.dref * T.cell / area : 0,
-           meanSpeed: n ? sum / n : 0, maxSpeed: fast, wetShare: wet / (NX * NY), deepest: T.dref, scale: k };
+  const Q = k * inn.q * T.dref * T.cell;
+  // each opening's own: what comes in or goes out through it, m3/s (out is negative)
+  const per = (T.openings || []).map(() => 0);
+  for (const f of (M.bIn || []).concat(M.bOut || [])) {
+    const h = f[1] ? M.hU[f[0]] : M.hV[f[0]], sp = f[1] ? M.uF[f[0]] : M.vF[f[0]];
+    if (per.length) per[f[5]] += f[2] * sp * h * k * T.dref * T.cell;
+  }
+  return { discharge: Q, inflowArea: inn.area, inflowWidth: inn.width, inflowSpeed: inn.area > 0 ? Q / inn.area : 0,
+           meanSpeed: n ? sum / n : 0, maxSpeed: fast, wetShare: wet / (NX * NY), deepest: T.dref, scale: k, openings: per };
 }
 // The ground at a point of the canvas in the interface's bed units (so the readouts' metres are the
 // model's own elevations): the terrain between cell centres, the deposit on it; where the model has no
@@ -504,10 +551,27 @@ function macRebuild() {
   // control of a weir is the water on its crest, not the pond behind it).
   const hFace = (a, b) => (solid[a] || solid[b]) ? Math.min(hCell(a), hCell(b)) : 0.5 * (hCell(a) + hCell(b));
   openU.fill(0); openV.fill(0); active.fill(0);
-  // Water connected to the outflow, found by a flood fill from the last column. Water cut off
-  // from it (a pond inside an obstacle, or a dam's pond until it spills) stands still.
+  // The edges. Each boundary face is closed, an inflow (its speed is given) or an outflow (pressure zero half
+  // a cell out). kU holds the kind of the u faces on the west (i = 0) and east (i = NX) edges, kV of the v
+  // faces on the north (j = 0) and south (j = NY). The river: west in, east out, the banks closed. A terrain
+  // may open any of them (terrainEdgeKind). bIn lists the inflow faces: [face, 1 for a u face, the sign of an
+  // inward speed, the cell inside, the opening].
+  if (!M.kU) { M.kU = new Uint8Array(SIZE); M.kV = new Uint8Array(SIZE); }
+  const { kU, kV } = M; kU.fill(0); kV.fill(0);
+  const kindOf = (edge, n) => terrain ? terrainEdgeKind(edge, n) : (edge === 'W' ? 1 : (edge === 'E' ? 2 : 0));
+  const bnd = [];                              // [face, isU, inward sign, inside cell, kind, opening]
+  for (let j = 1; j <= NY; j++) {
+    let k = kindOf('W', j); if (k) bnd.push([IX(0, j), 1, 1, IX(1, j), k, terrainEdgeKind.k | 0]);
+    k = kindOf('E', j); if (k) bnd.push([IX(NX, j), 1, -1, IX(NX, j), k, terrainEdgeKind.k | 0]);
+  }
+  for (let i = 1; i <= NX; i++) {
+    let k = kindOf('N', i); if (k) bnd.push([IX(i, 0), 0, 1, IX(i, 1), k, terrainEdgeKind.k | 0]);
+    k = kindOf('S', i); if (k) bnd.push([IX(i, NY), 0, -1, IX(i, NY), k, terrainEdgeKind.k | 0]);
+  }
+  // Water connected to an outflow, found by a flood fill from the cells at the outflow faces. Water cut
+  // off from it (a pond inside an obstacle, or a dam's pond until it spills) stands still.
   const stack = [];
-  for (let j = 1; j <= NY; j++) { let c = IX(NX, j); if (macWet(c)) { active[c] = 1; stack.push(c); } }
+  for (const f of bnd) if (f[4] === 2) { const c = f[3]; if (macWet(c) && !active[c]) { active[c] = 1; stack.push(c); } }
   while (stack.length) {
     let c = stack.pop(), i = c % W, j = (c - i) / W;
     if (i > 1 && macWet(c-1) && !active[c-1]) { active[c-1] = 1; stack.push(c-1); }
@@ -518,9 +582,17 @@ function macRebuild() {
   for (let j = 1; j <= NY; j++) {
     for (let i = 0; i <= NX; i++) {
       let c = IX(i, j);
-      openU[c] = (i === 0) ? (active[c+1] && terrainInflowOpen(j) ? 1 : 0) : (i === NX ? active[c] : (active[c] && active[c+1] ? 1 : 0));
+      openU[c] = (i === 0 || i === NX) ? 0 : (active[c] && active[c+1] ? 1 : 0);
       hU[c] = i === 0 ? hCell(c+1) : (i === NX ? hCell(c) : hFace(c, c+1));
     }
+  }
+  for (let i = 1; i <= NX; i++) { hV[IX(i, 0)] = hCell(IX(i, 1)); hV[IX(i, NY)] = hCell(IX(i, NY)); }
+  // a boundary face is open where its edge is and the cell inside it carries water
+  M.bIn = []; M.bOut = [];
+  for (const f of bnd) {
+    if (!active[f[3]]) continue;
+    if (f[1]) { openU[f[0]] = 1; kU[f[0]] = f[4]; } else { openV[f[0]] = 1; kV[f[0]] = f[4]; }
+    (f[4] === 1 ? M.bIn : M.bOut).push(f);
   }
   for (let j = 1; j < NY; j++) {
     for (let i = 1; i <= NX; i++) {
@@ -539,8 +611,24 @@ function macRebuild() {
     }
     M.manning = true;
   } else M.manning = false;
-  M.inDeep = 1e-9;                             // the deepest open inflow face
-  for (let j = 1; j <= NY; j++) { const c = IX(0, j); if (openU[c] && hU[c] > M.inDeep) M.inDeep = hU[c]; }
+  // The inflow's speeds. On a terrain the edge is not one depth: shallow water comes in slower, as
+  // depth^(2/3) (Manning, one slope along the edge), the deepest face of all at the set speed. (At one speed
+  // for every face a shelf beside the channel sent a fast sheet along the edge, 2026-12-10.) Where every
+  // inflow has its own discharge, each is scaled so that it carries its share. f[6] is the face's factor.
+  M.inDeep = 1e-9;
+  for (const f of M.bIn) { const h = f[1] ? hU[f[0]] : hV[f[0]]; if (h > M.inDeep) M.inDeep = h; }
+  const ins = terrain && terrain.openings ? terrain.openings : null, shares = ins && ins.filter(o => o.kind !== 'out').every(o => o.q > 0);
+  const carry = {};
+  for (const f of M.bIn) {
+    const h = f[1] ? hU[f[0]] : hV[f[0]];
+    f[6] = terrain ? Math.pow(h / M.inDeep, 2 / 3) : 1;
+    carry[f[5]] = (carry[f[5]] || 0) + f[6] * h;
+  }
+  if (shares) {
+    let top = 0; const w = {};
+    for (const k in carry) { w[k] = ins[k].q / carry[k]; if (w[k] > top) top = w[k]; }
+    for (const f of M.bIn) f[6] *= w[f[5]] / top;          // the inflow that runs fastest for its section at the set speed
+  }
   // A p = -div: for each cell, the sum over its open faces of h_f (p_c - p_neighbour). The
   // inflow face has its speed given, so it holds no pressure; the outflow face sees p = 0 one
   // half cell out (the ghost is -p_c), so it counts twice.
@@ -553,10 +641,12 @@ function macRebuild() {
       if (!active[c]) continue;
       cells[n++] = c;
       let d = 0;
-      if (openU[c-1] && i > 1) d += hU[c-1];
-      if (openU[c]) { if (i < NX) { d += hU[c]; Ax[c] = -hU[c]; } else d += 2 * hU[c]; }
-      if (openV[c-W]) d += hV[c-W];
-      if (openV[c]) { d += hV[c]; Ay[c] = -hV[c]; }
+      // an inflow face has its speed given and holds no pressure; an outflow face sees p = 0 half a cell
+      // out (the ghost is -p_c), so it counts twice
+      if (openU[c-1]) { if (i > 1) d += hU[c-1]; else if (kU[c-1] === 2) d += 2 * hU[c-1]; }
+      if (openU[c]) { if (i < NX) { d += hU[c]; Ax[c] = -hU[c]; } else if (kU[c] === 2) d += 2 * hU[c]; }
+      if (openV[c-W]) { if (j > 1) d += hV[c-W]; else if (kV[c-W] === 2) d += 2 * hV[c-W]; }
+      if (openV[c]) { if (j < NY) { d += hV[c]; Ay[c] = -hV[c]; } else if (kV[c] === 2) d += 2 * hV[c]; }
       Adiag[c] = d;
     }
   }
@@ -847,13 +937,14 @@ function velocityStep() {
     }
   }
   // Inflow: the set speed with a little noise along the edge, on the inflow faces.
-  for (let j = 1; j <= NY; j++) {
-    let c = IX(0, j);
-    // On a terrain the edge is not one depth: shallow water comes in slower, as depth^(2/3) (Manning, one
-    // slope along the edge), the deepest face at the set speed. (At one speed for every face a shelf
-    // beside the channel sent a fast sheet along the edge, 2026-12-10.)
-    const k = terrain && !M.evenInflow ? Math.pow(hU[c] / M.inDeep, 2 / 3) : 1;      // evenInflow: a check lets it in at one speed
-    uN[c] = openU[c] ? k * (inflowVel + (noise(j * 0.15, simTime * 0.3) - 0.5) * 0.3) : 0;
+  // The boundary faces are not advected: an outflow face keeps the speed the last projection gave it (the
+  // east edge's is advected above, as it always was), a closed one carries nothing, and an inflow face is set.
+  for (let j = 1; j <= NY; j++) { const c = IX(0, j); uN[c] = M.kU[c] === 2 ? uF[c] : 0; const e = IX(NX, j); if (M.kU[e] !== 2) uN[e] = 0; }
+  for (let i = 1; i <= NX; i++) { const a = IX(i, 0), b = IX(i, NY); vN[a] = M.kV[a] === 2 ? vF[a] : 0; vN[b] = M.kV[b] === 2 ? vF[b] : 0; }
+  for (const f of M.bIn) {
+    const c = f[0], n = (c % W) + (c - c % W) / W;          // along the edge: the row on W and E, the column on N and S
+    const sp = f[2] * (M.evenInflow ? 1 : f[6]) * (inflowVel + (noise((f[1] ? (c - c % W) / W : c % W) * 0.15, simTime * 0.3) - 0.5) * 0.3);   // evenInflow: a check lets it in at one speed
+    if (f[1]) uN[c] = sp; else vN[c] = sp;
   }
   // Diffusion, one explicit step (DT * VISC * NX * NY, about 0.06, well inside the explicit
   // limit of 0.25). A closed neighbour stands in the face's own value, so walls are free-slip;
@@ -869,7 +960,9 @@ function velocityStep() {
       uF[c] = x + a * (L + R + B + T - 4 * x);
     }
     uF[IX(0, j)] = uN[IX(0, j)];
+    if (M.kU[IX(NX, j)] === 1) uF[IX(NX, j)] = uN[IX(NX, j)];      // an inflow at the east edge is as it was set
   }
+  for (let i = 1; i <= NX; i++) { vF[IX(i, 0)] = vN[IX(i, 0)]; vF[IX(i, NY)] = vN[IX(i, NY)]; }
   for (let j = 1; j < NY; j++) {
     for (let i = 1; i <= NX; i++) {
       let c = IX(i, j);
@@ -897,7 +990,12 @@ function velocityStep() {
   const P = M.p;
   for (let j = 1; j <= NY; j++) {
     for (let i = 1; i < NX; i++) { let c = IX(i, j); if (openU[c]) uF[c] -= P[c+1] - P[c]; }
-    let c = IX(NX, j); if (openU[c]) uF[c] += 2 * P[c];
+    let c = IX(NX, j); if (openU[c] && M.kU[c] === 2) uF[c] += 2 * P[c];
+    c = IX(0, j); if (openU[c] && M.kU[c] === 2) uF[c] -= 2 * P[c+1];
+  }
+  for (let i = 1; i <= NX; i++) {
+    let c = IX(i, 0); if (openV[c] && M.kV[c] === 2) vF[c] -= 2 * P[c+W];
+    c = IX(i, NY); if (openV[c] && M.kV[c] === 2) vF[c] += 2 * P[c];
   }
   for (let j = 1; j < NY; j++)
     for (let i = 1; i <= NX; i++) { let c = IX(i, j); if (openV[c]) vF[c] -= P[c+W] - P[c]; }
@@ -957,30 +1055,35 @@ function nearBed(x, y) {
 // SEDIMENT ENTERING THE REACH
 // ─────────────────────────────────────────────
 // Sediment comes in with the water, at the inflow edge.
-// On a terrain: through an open inflow face, picked by how much water it brings (terrainSpawnY()).
-function terrainSpawnY() {
+// On a terrain: just inside an open inflow face, picked by how much water it brings, heading in.
+function terrainSpawn() {
   const M = mac;
-  if (!terrain || !M || !M.built) return null;
-  let tot = 0;
-  for (let j = 1; j <= NY; j++) { const c = IX(0, j); if (M.openU[c]) tot += M.hU[c] * Math.max(M.uF[c], 1e-6); }
-  if (!(tot > 0)) return null;
-  let r = random(0, tot);
-  for (let j = 1; j <= NY; j++) { const c = IX(0, j); if (!M.openU[c]) continue; r -= M.hU[c] * Math.max(M.uF[c], 1e-6); if (r <= 0) return (j + 0.5 + random(-0.45, 0.45)) * cellH; }      // flow cell j spans j cellH to (j + 1) cellH
-  return null;
+  if (!terrain || !M || !M.built || !M.bIn || !M.bIn.length) return null;
+  const W = NX + 2, wt = (f) => (f[1] ? M.hU[f[0]] : M.hV[f[0]]) * Math.max(Math.abs(f[1] ? M.uF[f[0]] : M.vF[f[0]]), 1e-6);
+  let tot = 0; for (const f of M.bIn) tot += wt(f);
+  let r = random(0, tot), pick = M.bIn[M.bIn.length - 1];
+  for (const f of M.bIn) { r -= wt(f); if (r <= 0) { pick = f; break; } }
+  const c = pick[3], i = c % W, j = (c - i) / W;          // the cell inside the face; flow cell (i, j) spans i to i + 1 cells
+  const along = random(0.05, 0.95), into = random(0, 2), sp = random(inflowVel * 0.5, inflowVel * 1.2), side = random(-0.3, 0.3);
+  if (pick[1]) return pick[2] > 0 ? { x: (i + into) * cellW, y: (j + along) * cellH, vx: sp * cellW, vy: side * cellH }
+                                  : { x: (i + 1 - into) * cellW, y: (j + along) * cellH, vx: -sp * cellW, vy: side * cellH };
+  return pick[2] > 0 ? { x: (i + along) * cellW, y: (j + into) * cellH, vx: side * cellW, vy: sp * cellH }
+                     : { x: (i + along) * cellW, y: (j + 1 - into) * cellH, vx: side * cellW, vy: -sp * cellH };
 }
 function spawnParticle() {
-  const ty = terrainSpawnY();
-  let x = random(cellW, cellW * 3), y = ty !== null ? ty : random(cellH, height - cellH);
+  const t = terrainSpawn();
+  if (t) { t.born = simTime - random(0, MAX_PARTICLE_AGE); return t; }
+  let x = random(cellW, cellW * 3), y = random(cellH, height - cellH);
   return { x, y, vx: random(inflowVel*0.5, inflowVel*1.2) * cellW, vy: random(-0.3,0.3)*cellH, born: simTime - random(0, MAX_PARTICLE_AGE) };
 }
 
 // A replacement for a particle that left or settled. Over a drawn bed it enters where the
 // bed is, so the supply follows the channel that was drawn.
 function respawnParticle() {
+  const t = terrainSpawn();
+  if (t) { t.born = simTime - random(0, MAX_PARTICLE_AGE); return t; }
   let spawnX = random(cellW, cellW*3), spawnY;
-  const ty = terrainSpawnY();
-  if (ty !== null) spawnY = ty;
-  else if (bedPoints.length >= 2) {
+  if (bedPoints.length >= 2) {
     let yLo=cellH, yHi=height-cellH, found=false;
     for (let sy=cellH; sy<height-cellH; sy+=4) { if(bedZ(spawnX,sy)>5){if(!found){yLo=sy;found=true;}yHi=sy;} }
     spawnY = found && yHi>yLo ? random(yLo,yHi) : random(cellH,height-cellH);
