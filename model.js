@@ -215,6 +215,18 @@ function terrainStats() {
   return { discharge: k * qIn * T.dref * T.cell, inflowArea: area, inflowWidth: width, inflowSpeed: area > 0 ? k * qIn * T.dref * T.cell / area : 0,
            meanSpeed: n ? sum / n : 0, maxSpeed: fast, wetShare: wet / (NX * NY), deepest: T.dref, scale: k };
 }
+// The ground at a point of the canvas in the interface's bed units (so the readouts' metres are the
+// model's own elevations): the terrain between cell centres, the deposit on it; where the model has no
+// ground, the highest ground there is.
+function terrainShownZ(x, y) {
+  const T = terrain; if (!T) return 0;
+  if (T.top === undefined) { let m = -Infinity; for (let q = 0; q < T.z.length; q++) if (T.z[q] > m) m = T.z[q]; T.top = isFinite(m) ? m : 0; }
+  const fx = Math.min(NX - 1, Math.max(0, x / cellW - 1.5)), fy = Math.min(NY - 1, Math.max(0, y / cellH - 1.5));
+  const i = Math.min(NX - 2, Math.floor(fx)), j = Math.min(NY - 2, Math.floor(fy)), tx = fx - i, ty = fy - j;
+  const at = (a, b) => { const v = T.z[a + NX * b]; return v === v ? v : T.top; };
+  const z = (at(i, j) * (1 - tx) + at(i + 1, j) * tx) * (1 - ty) + (at(i, j + 1) * (1 - tx) + at(i + 1, j + 1) * tx) * ty;
+  return z * (WATER_DEPTH_PX / WATER_DEPTH_M) + depoZ(x, y);      // 320 bed units to the metre, the deposit's own scale
+}
 function rebuildTerrainDepth() {
   if (!depthGrid) depthGrid = new Float32Array(SIZE);
   const M_PER_PX = WATER_DEPTH_M / WATER_DEPTH_PX, T = terrain, qx = cellW / 4, qy = cellH / 4;
@@ -992,7 +1004,7 @@ function surfUse(mesh, name) {
   // a first water level: the median height, to be set by the user
   const hs = Array.from(surfUI.ov.z).filter(v => v === v).sort((p, q) => p - q);
   surfUI.level = hs.length ? Math.round(hs[hs.length >> 1] * 100) / 100 : 0; surfUI.levelUp = null; surfUI.inflow = null;
-  surfUI.ovLevel = NaN;
+  surfUI.ovLevel = NaN; surfUI.fresh = true;       // a new site: the objects of the scene before it are cleared when it is first run
   surfPlace(true); surfSyncControls();
   return true;
 }
@@ -1094,6 +1106,7 @@ function surfApply() {
   const U = surfUI;
   if (!U.mesh || !U.win) return false;
   U.fine = SURFACE.heightGrid(U.mesh, U.win, NX * SURF_FINE, NY * SURF_FINE);
+  if (U.fresh) { obstacles = []; selectedIdx = -1; U.fresh = false; }     // moving the window later keeps what was placed on the site
   surfStart(surfCellGrid(U.fine), U.win.length / NX);
   surfPlace(false);
   return true;
@@ -1102,7 +1115,10 @@ function surfApply() {
 function surfStart(z, cell) {
   const U = surfUI;
   setTerrain({ z, cell, level: U.level, levelUp: U.levelUp, discharge: U.discharge, inflow: U.inflow });
-  model.renderBed = surfRenderBed; U.bedSig = '';
+  model.renderBed = surfRenderBed; model.shownBedZ = terrainShownZ; U.bedSig = '';
+  model.bedTotal = (z, x, y) => depoZ(x, y);       // the drawn bed is not on the site: the grains feel the deposit only
+  // the site has a true shape: the canvas takes the grid's proportions, so its cells are square on the screen
+  if (!model.canvasAspect) { model.canvasAspect = (NX + 2) / (NY + 2); if (typeof windowResized === 'function') windowResized(); }
   if (typeof bedMode !== 'undefined' && bedMode) toggleBedMode();
   const bb = document.getElementById('toggle-bed'); if (bb) bb.style.display = 'none';
   depoGrid.fill(0); deposited = [];
@@ -1116,7 +1132,8 @@ function surfRemove() {
   surfPlace(false);
   U.mesh = null; U.win = null; U.fine = null; U.ov = null;
   if (terrain) {
-    setTerrain(null); delete model.renderBed;
+    setTerrain(null); delete model.renderBed; delete model.shownBedZ; delete model.bedTotal;
+    delete model.canvasAspect; if (typeof windowResized === 'function') windowResized();
     const bb = document.getElementById('toggle-bed'); if (bb) bb.style.display = '';
     depoGrid.fill(0); deposited = [];
     buildSolidMask(); solidMaskDirty = true; restartFlow(false); initParticles(false); updateBedBuffer();
@@ -1229,6 +1246,10 @@ registerModel({
       `<p>These change how the river behaves. <b>inflow</b> is how fast the water comes in. Faster water carries sediment farther and scours harder. <b>friction</b> is how rough the riverbed is. Rough ground slows the water near the bed, so more settles and less is lifted. The river still carries all of its water, but less of it runs over rough or shallow ground.</p>
        <p><b>settle thresh</b> is the speed below which a grain can settle, and <b>settle prob</b> is how likely it is to settle each moment once it is that slow. <b>erode thresh</b> is the speed above which the water can lift a deposit again, and <b>erode prob</b> is how likely that is. Together they decide where the ground builds and where it wears.</p>
        <p><b>zone μ</b> and <b>brush r</b> belong to the friction brush, which comes after the toggles. <b>reset</b> puts all of these back.</p>` },
+    { id: 'river-surface', after: 'river-physics', target: '#surf-import', title: 'A site of your own', text:
+      `<p><b>import surface</b> brings in a site of your own, a surface modeled in Rhino or Blender and saved as an OBJ file in meters. The file is read in your browser and is not uploaded. The whole model appears from above with a window on it. Drag the window onto the stretch you want, turn it with the round handle so the water runs in at the edge drawn bright with an arrow and out at the opposite edge, and set the <b>site length</b> in meters. The smaller the site, the finer the detail the river can resolve.</p>
+       <p><b>run on it</b> starts the river on that ground. The <b>water level</b> decides what is wet and what is dry. Set an <b>upstream level</b> higher than the water level and the water surface slopes, for a river that drops along its course. Give it a <b>discharge</b> in cubic meters per second and the line under the settings reads the speeds in meters per second. The two <b>inflow from, to</b> settings are distances in meters along the inflow edge, and the river comes in only between them.</p>
+       <p>The water surface here is a flat or evenly sloping sheet, so it does not pile up behind things the way real water does, and the speeds are an estimate from that simpler surface. The site is saved with the scene, and <b>export case</b> writes it at its real size.</p>` },
     { id: 'river-fric', after: 'toggles', target: '#toggle-fric', title: 'Painting roughness', text:
       `<p><b>fric</b> lets you paint rough ground onto the site, like a reed bed, a planted bank or a stretch of riprap. Click it once for <b>fric+</b> and drag on the site to paint roughness on. Click again for <b>fric-</b> to rub it off, and once more to stop painting.</p>
        <p>Water goes around rough ground, and what does cross it slows near the bed, so sediment settles there and the ground resists scour. In the physics section, <b>zone μ</b> sets how rough the paint is and <b>brush r</b> sets the size of the brush.</p>` },
@@ -1383,6 +1404,8 @@ registerModel({
   updateToggles: riverUpdateToggles,
 
   drawOverlay() { if (surfUI.placing && surfUI.ov) surfDrawPlacing(); },
+  // On a terrain the 3D view and the elevation readouts show the terrain (surfStart sets this; removed with it).
+
   hud() { surfHud(); },
   key(k) { if (surfUI.placing && k === 'Enter') { surfApply(); return true; } return false; },
   // The terrain is saved with the scene and put back from it.

@@ -701,14 +701,16 @@
       };
     });
 
-    const dom = domainFor(state.width, state.height);
+    // On a terrain (an imported surface, state.terrain) the case is the site at its real size: see terrainCase().
+    const ter = state.terrain ? terrainCase(state, obstacles) : null;
+    const dom = ter ? ter.dom : domainFor(state.width, state.height);
 
-    // Bed (a drawn bed, a deposit, or both), carved by snappyHexMesh from bed.stl
-    const bed = sceneBedHeights(state, dom);
+    // Bed (a drawn bed, a deposit, or both; or the terrain), carved by snappyHexMesh from bed.stl
+    const bed = ter ? ter.bed : sceneBedHeights(state, dom);
     const hasBed = !!bed;
     let bedTop = 0;
     if (bed) for (const row of bed) for (const z of row) if (z > bedTop) bedTop = z;
-    const loc = meshSeedPoint(obstacles, dom, bedTop);
+    const loc = ter ? ter.loc : meshSeedPoint(obstacles, dom, bedTop);
 
     const files = [];
     const add = function (path, content) { files.push({ path: path, content: content }); };
@@ -733,7 +735,8 @@
     const zMin = -0.005;
     for (let i = 0; i < obstacles.length; i++) {
       const ob = obstacles[i];
-      const zMax = (ob.top != null && ob.top < 0) ? Math.max(0.05, DOMAIN_D + ob.top) : DOMAIN_D + 0.005;
+      const zx = dom.zx || 1;                            // a terrain's mesh is made stretched upward (terrainCase)
+      const zMax = (ob.top != null && ob.top < 0) ? Math.max(0.05, dom.d + ob.top * zx) : dom.d + 0.005 * Math.max(1, dom.d / DOMAIN_D);
       const c = dom.toDomain(ob.x, ob.y);
       let stl;
       if (ob.type === 'circle') {
@@ -749,7 +752,7 @@
     }
 
     // 0/ fields
-    const uIn = String(state.inflow != null ? state.inflow : 2.5);
+    const uIn = ter ? String(+ter.uIn.toFixed(4)) : String(state.inflow != null ? state.inflow : 2.5);
     const walls = obstacles.map(function (o, i) { return 'obstacle' + i; }).concat(hasBed ? ['bed'] : []);
     add('0/U', initialU(walls, uIn));
     add('0/p', initialP(walls));
@@ -760,23 +763,24 @@
     // Bed files
     if (hasBed) {
       add('constant/triSurface/bed.stl', bedToSTL(bed, dom.w, dom.h));
-      add('README.md', readmeMd(true));
+      add('README.md', readmeMd(true) + (ter ? ter.readme : ''));
     } else {
       add('README.md', readmeMd(false));
     }
 
     // One command that runs the case, and the scene itself so the interface can open it again.
-    add('Allrun', allrunSh());
+    add('Allrun', allrunSh(dom.zx || 1));
     if (typeof state.sceneText === 'string' && state.sceneText) add('scene.json', state.sceneText);
 
     return {
       files: files,
       meta: {
         nx: dom.nx, ny: dom.ny, nz: dom.nz,
-        domainW: dom.w, domainH: dom.h, domainD: dom.d, scale: dom.s,
+        domainW: dom.w, domainH: dom.h, domainD: dom.d / (dom.zx || 1), scale: dom.s,
         locationInMesh: loc,
         nObstacles: obstacles.length,
-        hasBed: hasBed
+        hasBed: hasBed,
+        terrain: ter ? ter.meta : null
       }
     };
   }
@@ -1012,6 +1016,99 @@
     throw new Error('no point in the channel is clear of the obstacles, so the mesh has nowhere to start');
   }
 
+  // ── A terrain: the site at its real size ──
+  // state.terrain is what the river saves with the scene: { z (millimetres at the nx x ny flow cells, row 0
+  // the window's north edge, null where the model has no ground), nx, ny, cell (m), level, levelUp,
+  // discharge, inflow }. The canvas is those cells and a ring of one more cell round them.
+  //   - The box is the canvas at the terrain's scale, its top (the rigid lid) at the water level, its floor
+  //     0.3 m under the lowest ground: z in the case = elevation - floor.
+  //   - bed.stl is the terrain with the deposit on it. Ground above the water, and ground the model lacks,
+  //     stands 15% of the depth (at least 0.3 m) above the lid, so the surface cuts the lid at the shore and
+  //     snappyHexMesh leaves the land out.
+  //   - The mesh starts in the deepest water that is clear of the objects, half-way down.
+  //   - The inlet runs at discharge / wetted inflow section (m/s), or at the page's inflow speed with no
+  //     discharge set.
+  // Two things the page has that this case does not, both said in its README: a sloping water surface (the
+  // lid is level, at the outflow's level) and an inflow through part of the edge (the whole wet edge is
+  // the inlet).
+  function terrainCase(state, obstacles) {
+    const T = state.terrain, nx = T.nx, ny = T.ny;
+    const cw = state.width > 0 ? state.width : CANVAS_W, ch = state.height > 0 ? state.height : CANVAS_H;
+    const s = T.cell * (nx + 2) / cw;                     // metres to a canvas px
+    let lo = Infinity, hi = -Infinity;
+    for (let k = 0; k < T.z.length; k++) { const v = T.z[k]; if (v == null) continue; if (v < lo) lo = v; if (v > hi) hi = v; }
+    if (!isFinite(lo)) throw new Error('the terrain has no ground');
+    lo /= 1000; hi /= 1000;
+    const level = +T.level, floor = lo - 0.3, d = level - floor;
+    if (!(level - lo > 0.05)) throw new Error('the water level (' + level + ' m) is under the lowest ground (' + lo.toFixed(2) + ' m)');
+    // A site is hundreds of metres across and a few deep. Meshed as it is, the cells are flat plates (2 m by
+    // 0.2 m on a 400 m lagoon site) that snappyHexMesh cannot fit to a sloping bed: 29,000 illegal faces,
+    // 2026-12-10. So the case is meshed stretched upward by zx, enough for cells about twice as wide as
+    // tall, and Allrun squashes the finished mesh back (transformPoints) before the run. Everything below
+    // that goes into the mesh (the box, bed.stl, the objects, the seed) is in stretched z.
+    const zx = Math.max(1, Math.round((cw * s / NX_BG) / (2 * d / NZ_BG)));
+    const land = d + Math.max(0.3, 0.15 * d);            // dry ground and missing ground, above the lid
+    // Water thinner than two layers of the mesh cannot be meshed well (the bed runs along just under the lid:
+    // 29,000 bad faces on a lagoon site, 2026-12-10) and carries next to none of the flow: it is left out as land.
+    const thin = Math.max(0.05, 2 * d / NZ_BG);
+    const dom = {
+      canvasW: cw, canvasH: ch, s: s, w: cw * s, h: ch * s, d: d * zx, zx: zx,
+      nx: NX_BG, ny: Math.max(4, Math.round(NX_BG * ch / cw)), nz: NZ_BG,
+      nxStl: 2 * nx + 1, nyStl: 2 * ny + 1,
+      toDomain: function (x, y) { return [x * s, (ch - y) * s]; },
+    };
+    // the ground at a canvas point, m above the floor: bilinear between cell centres (cell (i, j), counted
+    // from 1, has its centre at (i + 0.5) cells), the ring taking its neighbour's
+    const cellPx = cw / (nx + 2), cellPy = ch / (ny + 2), mPerPx = MAX_BED_RELIEF / DESIGN_STRIP_PX;
+    const at = function (a, b) { const v = T.z[a + nx * b]; return v == null ? null : v / 1000; };
+    const ground = function (x, y) {
+      const fx = Math.min(nx - 1, Math.max(0, x / cellPx - 1.5)), fy = Math.min(ny - 1, Math.max(0, y / cellPy - 1.5));
+      const i = Math.min(nx - 2, Math.floor(fx)), j = Math.min(ny - 2, Math.floor(fy)), tx = fx - i, ty = fy - j;
+      const q = [at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)];
+      if (q.some(function (v) { return v == null || level - v < thin; })) {
+        // at the shore the nearest cell decides, so a dry cell is dry to its edge
+        const v = at(Math.round(fx), Math.round(fy));
+        if (v == null || level - v < thin) return land;
+        return v - floor;
+      }
+      return (q[0] * (1 - tx) + q[1] * tx) * (1 - ty) + (q[2] * (1 - tx) + q[3] * tx) * ty - floor;
+    };
+    const dep = state.deposit || null, bed = [];
+    for (let j = 0; j < dom.nyStl; j++) {
+      const y = ch - j * ch / (dom.nyStl - 1), row = [];
+      for (let i = 0; i < dom.nxStl; i++) {
+        const x = i * cw / (dom.nxStl - 1), g = ground(x, y);
+        row.push(zx * (g >= land ? land : Math.min(land, g + depositZ(dep, x, y) * mPerPx)));
+      }
+      bed.push(row);
+    }
+    // the seed: the deepest water clear of the objects by two background cells
+    const m = 2 * (dom.w / dom.nx) / s, wet = [];
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const v = at(i, j); if (v != null && level - v > 0.2) wet.push([level - v, (i + 1.5) * cellPx, (j + 1.5) * cellPy]); }
+    wet.sort(function (a, b) { return b[0] - a[0]; });
+    let loc = null;
+    for (const w of wet) if (!obstacles.some(function (ob) { return nearObstacle(ob, w[1], w[2], m); })) { const p = dom.toDomain(w[1], w[2]); loc = [p[0], p[1], zx * (d - 0.5 * w[0])]; break; }
+    if (!loc) throw new Error('no water on the terrain is clear of the objects, so the mesh has nowhere to start');
+    // the inlet: the wet cells of the first column
+    let area = 0, width = 0;
+    for (let j = 0; j < ny; j++) { const v = at(0, j); if (v != null && level - v >= thin) { area += (level - v) * T.cell; width += T.cell; } }
+    // (the page's own inflow section counts its thin water too; the case's inlet is the water it keeps)
+    const q = +T.discharge > 0 ? +T.discharge : 0;
+    const uIn = q > 0 && area > 0 ? q / area : (state.inflow != null ? +state.inflow : 2.5);
+    const sloped = T.levelUp != null && Math.abs(+T.levelUp - level) > 1e-6, part = Array.isArray(T.inflow);
+    let readme = '\n## An imported surface\n\n';
+    readme += 'This case is the site at its real size: ' + dom.w.toFixed(1) + ' m by ' + dom.h.toFixed(1) + ' m, the water surface (a rigid lid, the top of\n';
+    readme += 'the box) at ' + level.toFixed(3) + ' m and the floor of the box at ' + floor.toFixed(3) + ' m, so z in the case is the elevation less ' + floor.toFixed(3) + ' m.\n';
+    readme += 'bed.stl is the terrain; ground above the water stands above the lid and is left out of the mesh, and so is\n';
+    readme += 'water less than ' + thin.toFixed(2) + ' m deep (two layers of the mesh), which cannot be meshed well and carries little flow.\n';
+    if (zx > 1) readme += 'The mesh is made stretched ' + zx + ' times upward, so its cells are not flat plates, and Allrun squashes it back\n(transformPoints) before the run: the STL files in constant/triSurface are in stretched z.\n';
+    readme += 'The inlet runs at ' + uIn.toFixed(3) + ' m/s' + (q > 0 ? ' (' + q + ' m3/s through ' + area.toFixed(1) + ' m2 of wet inflow edge, ' + width.toFixed(0) + ' m wide).' : ' (the page\'s inflow speed; no discharge was set).') + '\n';
+    if (sloped) readme += 'The page ran with a sloping water surface (' + (+T.levelUp).toFixed(3) + ' m upstream). This case has a level lid at the downstream level.\n';
+    if (part) readme += 'The page let the river in through part of the inflow edge (' + T.inflow.map(function (v) { return (+v).toFixed(0); }).join(' to ') + ' m). In this case the whole wet edge is the inlet.\n';
+    return { dom: dom, bed: bed, loc: loc, uIn: uIn, readme: readme,
+             meta: { level: level, floor: floor, depth: d, zx: zx, thin: thin, uIn: uIn, discharge: q, inflowArea: area, inflowWidth: width, sloped: sloped, partInflow: part, cell: T.cell } };
+  }
+
   // ── Bed heightfield → triangulated STL surface (for snappyHexMesh snapping) ──
   // bed: [ny][nx] heights in metres above the channel floor, row j at y = j * domainH / (ny - 1).
   function bedToSTL(bed, domainW, domainH) {
@@ -1042,7 +1139,7 @@
 
   // The three steps of the README as one script. A ZIP made in the browser carries no
   // executable bit, so the README runs it through sh.
-  function allrunSh() {
+  function allrunSh(zx) {
     return '#!/bin/sh\n' +
       '# Runs this case from start to finish with OpenFOAM 14:  sh Allrun\n' +
       'cd "$(dirname "$0")" || exit 1\n' +
@@ -1063,6 +1160,8 @@
       '  n=$(awk -v p="$patch" \'$1 == p { f = 1 } f && $1 == "nFaces" { sub(";", "", $2); print $2; exit }\' constant/polyMesh/boundary)\n' +
       '  if [ -z "$n" ] || [ "$n" -eq 0 ]; then echo "the mesh has no $patch: an obstacle closes the channel off, see log.snappyHexMesh" >&2; exit 1; fi\n' +
       'done\n' +
+      (zx > 1 ? '# the mesh was made stretched ' + zx + ' times upward (see README): back to its true height\n' +
+                'step transformPoints "scale=(1 1 ' + (1 / zx) + ')"\n' : '') +
       'step foamRun -solver incompressibleFluid\n' +
       'echo "done. Open the result with:  paraFoam   (or paraview, after: touch case.foam)"\n';
   }

@@ -141,6 +141,34 @@ module.exports = function ({ app, S, check, ROOT }) {
     const z = [0, 1, 2].map(zTop);
     check(near(z[0], 0.8, 1e-6) && near(z[1], 2.005, 1e-6) && near(z[2], 2.005, 1e-6),
           "the export carves each object to its top", `tops -1.2 m, +0.5 m and none: highest point ${z.map(v => v.toFixed(3)).join(", ")} m in a 2 m channel`);
+
+    // On an imported surface the case is the site at its real size (2026-12-10). A terrain 400 m long with
+    // 2.5 m cells: a channel 100 m wide whose bed is at -3 m, banks at +1 m, the water at 0 m, 120 m3/s.
+    {
+      const nx = 160, ny = 90, tz = [];
+      for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) tz.push(Math.abs((j + 0.5) * 2.5 - 112.5) < 50 ? -3000 : 1000);
+      const cw = 1620, ch = 920;                          // 162 x 92 cells of 10 px
+      const tc = gen.generateCase({ width: cw, height: ch, obstacles: [{ type: "circle", x: 800, y: 460, w: 40, h: 40, size: 40, rotation: 0, top: -1 }], bed_profile: [], bed_xsections: [], inflow: 2.5,
+        terrain: { z: tz, nx, ny, cell: 2.5, level: 0, levelUp: 0.4, discharge: 120, inflow: [60, 160] } });
+      const m = tc.meta, t = m.terrain, bm = file(tc, "system/blockMeshDict"), U = file(tc, "0/U"), rd = file(tc, "README.md");
+      const bedZ = [...file(tc, "constant/triSurface/bed.stl").matchAll(/vertex\s+(\S+)\s+(\S+)\s+(\S+)/g)].map(q => [+q[1], +q[2], +q[3]]);
+      const lowest = (a) => a.reduce((p, q) => Math.min(p, q), Infinity);          // too many vertices to spread into Math.min
+      const zs = bedZ.map(q => q[2]), chan = bedZ.filter(q => Math.abs(q[1] - 115) < 30).map(q => q[2]), bank = bedZ.filter(q => q[1] < 30).map(q => q[2]);
+      const obTop = Math.max(...[...file(tc, "constant/triSurface/obstacle0.stl").matchAll(/vertex\s+\S+\s+\S+\s+(\S+)/g)].map(q => +q[1]));
+      // the mesh is made stretched upward (zx: 405 m / 200 cells = 2.03 m wide, 3.3 m / 32 = 0.10 m tall, so 10 times)
+      // and Allrun squashes it back; everything in the mesh is in stretched z
+      const zx = t.zx, al = file(tc, "Allrun");
+      check(zx === 10 && near(m.domainW, 405, 1e-9) && near(m.domainH, 230, 1e-9) && near(m.domainD, 3.3, 1e-9) && /\(405\.0000 230\.0000 33\.0000\)/.test(bm)
+            && /step transformPoints "scale=\(1 1 0\.1\)"\nstep foamRun/.test(al)
+            && near(t.uIn, 120 / 300, 1e-9) && new RegExp("\\(" + "0.4" + " 0 0\\)").test(U)
+            && chan.every(z => near(z, 0.3 * zx, 1e-6)) && bank.every(z => z > (3.3 + 0.29) * zx) && near(lowest(zs), 0.3 * zx, 1e-6)
+            && near(obTop, 2.3 * zx, 1e-6) && m.locationInMesh[2] > 0.3 * zx && m.locationInMesh[2] < 3.3 * zx && Math.abs(m.locationInMesh[1] - 115) < 50
+            && /sloping water surface/.test(rd) && /part of the inflow edge/.test(rd) && /120 m3\/s/.test(rd),
+        "on an imported surface the case is the site at its real size: the box, the terrain as the bed, the land above the lid, the inlet from the discharge",
+        `${m.domainW} x ${m.domainH} x ${m.domainD.toFixed(2)} m, meshed ${zx} times taller and squashed back; channel bed ${(chan[0] / zx).toFixed(2)} m above the floor, banks ${(lowest(bank) / zx).toFixed(2)} m (lid ${m.domainD.toFixed(2)}); inlet ${t.uIn.toFixed(3)} m/s; object top ${(obTop / zx).toFixed(2)} m; seed ${m.locationInMesh.map(v => v.toFixed(1)).join(", ")}; README notes the slope and the partial inflow`);
+      let threw = null; try { gen.generateCase({ width: cw, height: ch, obstacles: [], bed_profile: [], bed_xsections: [], terrain: { z: tz, nx, ny, cell: 2.5, level: -4, discharge: 0 } }); } catch (e) { threw = e; }
+      check(threw && /under the lowest ground/.test(threw.message), "a terrain with its water under the ground is refused", threw ? threw.message : "no error");
+    }
   }
 
   app.setObstacles([]);

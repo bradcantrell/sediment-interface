@@ -578,6 +578,7 @@ module.exports = function ({ app, S, check }) {
   // above the water, or missing, is dry.
   {
     const keep = app.run("JSON.stringify({ obs: obstacles, inflow: inflowVel, fric: friction })");
+    const W0 = app.run("width"), H0 = app.run("height");     // a terrain gives the canvas its proportions: put back at the end
     app.run("depoGrid.fill(0); rebuildDepthGrid(); globalThis.__d0 = depthGrid ? Float32Array.from(depthGrid) : null");   // the plain river's depths, to come back to
     const run = (fn, level, frames = 150) => { globalThis.__tz = new Float32Array(S().NX * S().NY); const NXv = S().NX;
       for (let j = 0; j < S().NY; j++) for (let i = 0; i < NXv; i++) globalThis.__tz[i + NXv * j] = fn(i + 1, j + 1);
@@ -694,13 +695,26 @@ module.exports = function ({ app, S, check }) {
       const id = (a, b) => 1 + a + xs.length * b;
       for (let b = 0; b + 1 < ys.length; b++) for (let a = 0; a + 1 < xs.length; a++) L.push(`f ${id(a, b)} ${id(a + 1, b)} ${id(a + 1, b + 1)} ${id(a, b + 1)}`);
       globalThis.__mesh = globalThis.SURFACE.parseOBJ('o terrain\n' + L.join('\n'));
+      app.run("obstacles = [{ type: 'circle', x: 300, y: 300, w: 40, h: 40, size: 40, rotation: 0, clips: [{ start: 0, dur: Infinity }] }]");   // an object from the scene before
       const used = app.run("surfUse(globalThis.__mesh, 'test.obj')");
       const placed = app.run("[surfUI.placing, paused, surfUI.win.length, surfUI.win.width]");
       // the window: 400 m long on the channel, the water 1 m under the ground
       app.run("surfUI.win = { cx: 300, cy: 200, length: 400, width: 225, rotation: 0 }; surfUI.level = -1; surfUI.discharge = 100; surfApply()");
       const T1 = app.run("({ on: !!terrain, cell: terrain.cell, render: typeof model.renderBed, placing: surfUI.placing, mid: terrain.z[80 + NX * 45], bank: terrain.z[40 + NX * 5], creek: terrain.z[79 + NX * 5], dryBank: solid[IX(41, 6)], wetMid: solid[IX(81, 46)] })");
+      const cleared = app.run("obstacles.length");
+      const shape = app.run("[width / height, (NX + 2) / (NY + 2), cellW / cellH]");
       for (let q = 0; q < 200; q++) app.run("simTime += DT; model.step()");
       const st = app.run("terrainStats()");
+      // placing the window again keeps what has been put on the site; the 3D view and the readouts show the terrain
+      app.run("obstacles = [{ type: 'circle', x: 300, y: 300, w: 40, h: 40, size: 40, rotation: 0, top: -0.5, clips: [{ start: 0, dur: Infinity }] }]; surfApply()");
+      const keptObs = app.run("obstacles.length");
+      const shownZ = app.run("[shownBedZ(81.5 * cellW, 46.5 * cellH), shownBedZ(41.5 * cellW, 6.5 * cellH), zShown(shownBedZ(81.5 * cellW, 46.5 * cellH)), bedZ(81.5 * cellW, 46.5 * cellH)]");
+      app.run("obstacles = []; solidMaskDirty = true; buildSolidMask()");
+      check(Math.abs(shape[0] - shape[1]) < 0.01 && Math.abs(shape[2] - 1) < 0.01, "surface: on a terrain the canvas takes the grid's proportions, so the site is not drawn stretched",
+        `canvas ${shape[0].toFixed(3)} wide for 1 high, the grid ${shape[1].toFixed(3)}; a cell is ${shape[2].toFixed(3)} times as wide as tall on the screen`);
+      check(cleared === 0 && keptObs === 1 && Math.abs(shownZ[2] + 3) < 0.01 && Math.abs(shownZ[1]) < 1 && Math.abs(shownZ[3]) < 1e-6,
+        "surface: a new site clears the old scene's objects, moving the window keeps the site's, and the 3D view and readouts show the terrain's own heights",
+        `objects after the first run ${cleared}, after running again ${keptObs}; shown height in the channel ${shownZ[2].toFixed(2)} m, on the bank ${(shownZ[1] / 320).toFixed(2)} m; the grains' bed there ${shownZ[3]}`);
       // moving a pointer in the placing view: the window follows a drag inside it, and the turn handle turns it
       app.run("surfPlace(true)");
       const drag = app.run(`(() => { const w = surfUI.win, a = surfToCanvas(w.cx, w.cy), b = surfToCanvas(w.cx + 50, w.cy - 30);
@@ -732,6 +746,10 @@ module.exports = function ({ app, S, check }) {
         `removed: terrain ${gone[0]}, ${gone[2]} solid cells; restored: cells ${back.cell} m, level ${back.level} m, ${back.q} m3/s, heights within ${(dz * 1000).toFixed(2)} mm`);
     }
 
+    // the canvas back to the size it had (the mock's window is the canvas, one sidebar wider than the canvas it gives)
+    app.run(`resizeCanvas(${W0} + SIDEBAR_W, ${H0}); windowResized()`);
+    const sizeBack = app.run("[width, height]");
+    check(sizeBack[0] === W0 && sizeBack[1] === H0, "surface: with the terrain removed the canvas fills the window again", `canvas ${sizeBack[0]} x ${sizeBack[1]} (was ${W0} x ${H0})`);
     const k = JSON.parse(keep);
     globalThis.__obs = k.obs;
     app.run(`obstacles = globalThis.__obs; friction = ${k.fric}; fricDirty = true; inflowVel = ${k.inflow}; solidMaskDirty = true; buildSolidMask(); restartFlow(false)`);

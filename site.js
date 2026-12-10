@@ -34,6 +34,8 @@ function exportCaseState() {
   const on = obstacles.map(isObstacleActive);
   state.obstacles = state.obstacles.filter((o, i) => on[i]);
   if (depoGrid) state.deposit = { grid: Array.from(depoGrid), gw: GW, gh: GH, cell: DEPO_CELL };
+  // On an imported surface the case is the site at its real size (the river's terrain, as it saves it).
+  if (typeof surfState === 'function') { const t = surfState(); if (t) state.terrain = t; }
   state.sceneText = sceneFileText();
   return state;
 }
@@ -56,8 +58,9 @@ async function exportToOpenFOAM() {
     a.href = url; a.download = 'sediment-openfoam-case.zip';
     document.body.appendChild(a); a.click(); document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    const what = meta.nObstacles + ' obstacle(s)' + (meta.hasBed ? ' + bed' : '');
-    const run = exportRunHint(meta);
+    const tm = meta.terrain;
+    const what = meta.nObstacles + ' obstacle(s)' + (tm ? ' on the terrain, ' + meta.domainW.toFixed(0) + ' x ' + meta.domainH.toFixed(0) + ' m, inlet ' + tm.uIn.toFixed(2) + ' m/s' : (meta.hasBed ? ' + bed' : ''));
+    const run = exportRunHint(meta) + (tm && (tm.sloped || tm.partInflow) ? ' Not carried into the case: ' + [tm.sloped ? 'the sloping water surface' : '', tm.partInflow ? 'the partial inflow' : ''].filter(Boolean).join(' and ') + ' (see its README).' : '');
     result.innerHTML = 'exported ' + what + ' → sediment-openfoam-case.zip<br><span style="color:#888">' + run + '</span>';
   } catch (e) {
     result.innerHTML = '<span style="color:#f66">export failed: ' + e.message + '</span>';

@@ -393,7 +393,12 @@ function narrowLayout() { return windowWidth < NARROW_W; }
 function touchFirst() { return narrowLayout() || !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches); }
 function sidebarRoom() { return narrowLayout() ? 0 : SIDEBAR_W; }
 function canvasSize() {
-  return { w: Math.max(MIN_CANVAS_W, Math.floor(windowWidth - sidebarRoom())), h: Math.max(MIN_CANVAS_H, Math.floor(windowHeight)) };
+  let w = Math.max(MIN_CANVAS_W, Math.floor(windowWidth - sidebarRoom())), h = Math.max(MIN_CANVAS_H, Math.floor(windowHeight));
+  // A model whose site has a true shape (the river on an imported terrain) gives the canvas's proportions,
+  // width over height: the largest canvas of that shape that fits, so the site is not drawn stretched.
+  const a = (typeof model !== 'undefined' && model) ? model.canvasAspect : 0;
+  if (a > 0) { if (w / h > a) w = Math.max(MIN_CANVAS_W, Math.floor(h * a)); else h = Math.max(MIN_CANVAS_H, Math.floor(w / a)); }
+  return { w, h };
 }
 function layoutSidebar() {
   if (!document.body || !document.body.classList) return;
@@ -730,6 +735,10 @@ function bedZ(x, y) {
   let z = userBedZ(x, y) + depoZ(x, y);
   return (model && model.bedTotal) ? model.bedTotal(z, x, y) : z;   // a model may add layers of its own
 }
+// The bed as it is shown (the 3D view, the elevation readouts): the model's own ground if it has one the
+// sediment rules do not read through bedZ() (the river on an imported terrain), else bedZ().
+function shownBedZ(x, y) { return (model && model.shownBedZ) ? model.shownBedZ(x, y) : bedZ(x, y); }
+
 
 function depoZ(x, y) {
   if (!depoGrid) return 0;
@@ -1255,7 +1264,7 @@ function drawSpotElevations() {
     let idx = IX(i, j);
     if (solid[idx] || !inView(i, j)) return;
     let px = i*cellW, py = j*cellH;
-    let z = bedZ(px, py);
+    let z = shownBedZ(px, py);
     // Dark plate behind the number: over a dark, busy field 9px text at low contrast was
     // effectively invisible, which is why the readout looked broken.
     atScreenSize(px, py, () => {
@@ -1284,7 +1293,7 @@ function drawSpotElevations() {
   let cand = [];
   for (let j=step; j<=NY; j+=step) for (let i=step; i<=NX; i+=step) {
     let idx = IX(i,j); if (solid[idx]) continue;
-    let z = bedZ(i*cellW, j*cellH);
+    let z = shownBedZ(i*cellW, j*cellH);
     cand.push({ i, j, z });
   }
   cand.sort((a,b) => wantHigh ? b.z - a.z : a.z - b.z);
@@ -1628,23 +1637,32 @@ function updateBedThumb() {
     return { x: rx, y: ry * cosAY - nz * sinAY, depth: ry * sinAY + nz * cosAY };
   }
 
-  const NXM = 26, NYM = 18;
-  let grid = [], zMin = Infinity, zMax = -Infinity;
+  // A model showing ground of its own (shownBedZ) may have far more relief than the drawn bed's range and
+  // more detail: a finer mesh, and the heights measured from the lowest, scaled so the relief fills the
+  // height a full drawn bed would.
+  const own = !!(model && model.shownBedZ);
+  const NXM = own ? 64 : 26, NYM = own ? 36 : 18;
+  let grid = [], zMin = Infinity, zMax = -Infinity, samples = [];
   for (let j = 0; j <= NYM; j++) {
-    let row = [];
     for (let i2 = 0; i2 <= NXM; i2++) {
       // Clamp to 2px inside the domain: userBedZ() returns 0 once a sample falls outside the
       // interpolation grid, so sampling exactly at 0 or width dropped the outer ring to zero.
       let px = Math.min(width - 2, Math.max(2, i2 / NXM * width));
       let py = Math.min(height - 2, Math.max(2, j / NYM * height));
-      let z = bedZ(px, py);
+      let z = shownBedZ(px, py);
       if (z < zMin) zMin = z;
       if (z > zMax) zMax = z;
-      row.push({ p: projectRaw(px, py, z), z: z });
+      samples.push(px, py, z);
     }
-    grid.push(row);
   }
   if (!isFinite(zMin)) { zMin = 0; zMax = 0; }
+  const zBase = own ? zMin : 0;
+  if (own && zMax - zMin > bedMaxZ) bedMaxZ = zMax - zMin;
+  for (let j = 0, q = 0; j <= NYM; j++) {
+    let row = [];
+    for (let i2 = 0; i2 <= NXM; i2++, q += 3) row.push({ p: projectRaw(samples[q], samples[q + 1], samples[q + 2] - zBase), z: samples[q + 2] });
+    grid.push(row);
+  }
 
   let bxMin = Infinity, bxMax = -Infinity, byMin = Infinity, byMax = -Infinity;
   for (let row of grid) {
@@ -2913,6 +2931,8 @@ function updateTimelineVisibility() {
 //     renderBed(g) {},                // draw the whole bed surface into g, replacing the default
 //     isSolid(ob) {},                 // false for an object the flow passes through
 //     solidCells(solid) {},           // mark cells of the model's own as solid (dry ground), after the objects
+//     shownBedZ(x, y) {},             // the bed as the 3D view and the elevation readouts show it, in bed units
+//     canvasAspect: 16 / 9,           // the canvas keeps these proportions (width over height); unset, it fills the window
 //     makeObstacle(type, x, y, rot) {},   // build an object of the model's own kind, or null
 //     key(k) {},                      // a key the interface does not use; return true if taken
 //     help: '4 nourish',              // appended to the key list

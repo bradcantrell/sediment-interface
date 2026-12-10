@@ -660,6 +660,14 @@ try {
     const ownN = withHook(m, "isSolid", () => true, () => withHook(m, "solidCells", (sol) => { sol[app.run("IX(3, 3)")] = 1; sol[app.run("IX(4, 3)")] = 1; }, count));
     const noneN = withHook(m, "isSolid", () => true, () => withHook(m, "solidCells", undefined, count));
     check(ownN === solidN + 2 && noneN === solidN, "a model can mark cells of its own as solid, after the objects", `${ownN} cells with two of the model's, ${noneN} without the hook`);
+    // canvasAspect: a model whose site has a true shape keeps the canvas in proportion, inside the room there is
+    const sz0 = app.run("canvasSize()"), sq = withHook(m, "canvasAspect", 1, () => app.run("canvasSize()")), wide = withHook(m, "canvasAspect", 2, () => app.run("canvasSize()"));
+    check(Math.abs(sq.w / sq.h - 1) < 0.01 && sq.w <= sz0.w && sq.h <= sz0.h && Math.abs(wide.w / wide.h - 2) < 0.02 && wide.w <= sz0.w && wide.h <= sz0.h,
+      "a model can give the canvas its site's proportions, and the canvas stays inside the window", `window ${sz0.w} x ${sz0.h}; square ${sq.w} x ${sq.h}; two to one ${wide.w} x ${wide.h}`);
+    // shownBedZ: ground of the model's own for the 3D view and the readouts; bedZ(), which the grains read, is left alone
+    const shown = withHook(m, "shownBedZ", (x, y) => 1234, () => [app.run("shownBedZ(100, 100)"), app.run("bedZ(100, 100)")]);
+    const plainShown = withHook(m, "shownBedZ", undefined, () => [app.run("shownBedZ(100, 100)"), app.run("bedZ(100, 100)")]);
+    check(shown[0] === 1234 && shown[1] !== 1234 && plainShown[0] === plainShown[1], "a model can show ground of its own without changing the bed the grains read", `shown ${shown[0]}, the grains' bed ${shown[1].toFixed(2)}; without the hook both ${plainShown[0].toFixed(2)}`);
 
     app.setObstacles([]);
     const made = withHook(m, "makeObstacle", (type, x, y) => type === "__kind" ? { type: "rect", kind: "__kind", x, y, w: 10, h: 10, rotation: 0, clips: [{ start: 0, dur: Infinity }] } : null, () => {
@@ -1121,7 +1129,7 @@ try {
   const same = (a, b) => a.every((v, k) => Math.abs(v - b[k]) < 1e-6);
   check(resized && sizeKept && same(f0, f1) && same(f0, f2),
         "resizing the window moves the scene with the canvas, objects keep their size, and a save after it comes back in the same place",
-        `size kept ${sizeKept}; fractions ${f0.map(v => v.toFixed(3)).join("/")} -> resized ${f1.map(v => v.toFixed(3)).join("/")} -> reloaded ${f2.map(v => v.toFixed(3)).join("/")}`);
+        `canvas ${W0} x ${H0}, resized ${resized}; size kept ${sizeKept}; fractions ${f0.map(v => v.toFixed(3)).join("/")} -> resized ${f1.map(v => v.toFixed(3)).join("/")} -> reloaded ${f2.map(v => v.toFixed(3)).join("/")}`);
   // back to the first size through windowResized(), so the bed grids follow (the mock's window
   // is the canvas, so the window is made one sidebar wider than the canvas wanted)
   app.run(`resizeCanvas(${W0 + 270}, ${H0}); windowResized()`);
