@@ -26,7 +26,10 @@ The same split applies to tests: `dev/headless_harness.js` (interface), `dev/mod
 (river model), `dev/site_checks.js` (this site).
 
 `surface.js` (2026-12-10) reads a surface modelled in Rhino or Blender (OBJ, real metres) into a grid of
-heights; `dev/surface_checks.js` checks it. Stage 1 of imported surfaces: no page loads it yet.
+heights; `dev/surface_checks.js` checks it. The river loads it when a surface is imported (`model.js`, A SURFACE
+ON THE PAGE; the terrain itself is `setTerrain`), and the export writes the site at real size
+(`bridge/case_generator.js`, `terrainCase`). The interface has three optional hooks for it: `solidCells`,
+`shownBedZ`, `canvasAspect`. `dev/terrain/of_vs_browser.py` compares a run case with the river's own flow.
 
 Rules:
 
