@@ -679,10 +679,58 @@ module.exports = function ({ app, S, check }) {
     app.run("setTerrainInflow(null)"); for (let q = 0; q < 5; q++) app.run("simTime += DT; model.step()");
     const openAll = app.run("(() => { let n = 0; for (let j = 1; j <= NY; j++) n += mac.openU[IX(0, j)]; return n; })()");
     check(seg[0] === 30 && seg[1] === 21 && seg[2] === 50 && Math.abs(st9.inflowWidth - 75) < 1e-9 && Math.abs(st9.discharge - 60) < 1e-6 && Math.abs(st9.inflowSpeed - 0.4) < 1e-6
-          && Math.max(...qCols) - Math.min(...qCols) < 0.005 * qCols[0] && far.every(x => x > 0.2 * 2.5 / 3) && ys[0] >= 20 && ys[1] <= 50 && openAll === NY,
+          && Math.max(...qCols) - Math.min(...qCols) < 0.005 * qCols[0] && far.every(x => x > 0.2 * 2.5 / 3) && ys[0] >= 21 && ys[1] < 51 && openAll === NY,
       "terrain: the river can come in through part of the edge, with the whole discharge, and the grains with it",
       `faces ${seg[1]} to ${seg[2]} open (${seg[0]} of ${NY}), ${st9.inflowWidth} m wide, ${st9.discharge.toFixed(1)} m3/s at ${st9.inflowSpeed.toFixed(2)} m/s; discharge by column ${qCols.map(x => x.toFixed(2)).join(", ")}; near the outflow the speed across the section is ${far.map(x => x.toFixed(2)).join(", ")}; grains enter between rows ${ys[0].toFixed(1)} and ${ys[1].toFixed(1)}; with the segment cleared ${openAll} faces open`);
     app.run("setTerrain(null); buildSolidMask(); rebuildDepthGrid()");
+
+    // 10. the page's side: a mesh is placed, run on, saved with the scene, put back, and removed
+    {
+      globalThis.SURFACE = require('../surface.js');
+      // level ground at 0 m, 600 m by 400 m, with a channel 100 m wide and 3 m deep along it and a creek 2 m wide and 2 m deep across it
+      const L = [], f = (x, y) => (Math.abs(y - 200) < 50 ? -3 : (Math.abs(x - 300) < 1 ? -2 : 0));
+      const xs = [0, 299, 299.001, 300.999, 301, 600], ys = [0, 150, 150.001, 249.999, 250, 400];
+      for (const y of ys) for (const x of xs) L.push(`v ${x} ${y} ${f(x, y)}`);
+      const id = (a, b) => 1 + a + xs.length * b;
+      for (let b = 0; b + 1 < ys.length; b++) for (let a = 0; a + 1 < xs.length; a++) L.push(`f ${id(a, b)} ${id(a + 1, b)} ${id(a + 1, b + 1)} ${id(a, b + 1)}`);
+      globalThis.__mesh = globalThis.SURFACE.parseOBJ('o terrain\n' + L.join('\n'));
+      const used = app.run("surfUse(globalThis.__mesh, 'test.obj')");
+      const placed = app.run("[surfUI.placing, paused, surfUI.win.length, surfUI.win.width]");
+      // the window: 400 m long on the channel, the water 1 m under the ground
+      app.run("surfUI.win = { cx: 300, cy: 200, length: 400, width: 225, rotation: 0 }; surfUI.level = -1; surfUI.discharge = 100; surfApply()");
+      const T1 = app.run("({ on: !!terrain, cell: terrain.cell, render: typeof model.renderBed, placing: surfUI.placing, mid: terrain.z[80 + NX * 45], bank: terrain.z[40 + NX * 5], creek: terrain.z[79 + NX * 5], dryBank: solid[IX(41, 6)], wetMid: solid[IX(81, 46)] })");
+      for (let q = 0; q < 200; q++) app.run("simTime += DT; model.step()");
+      const st = app.run("terrainStats()");
+      // moving a pointer in the placing view: the window follows a drag inside it, and the turn handle turns it
+      app.run("surfPlace(true)");
+      const drag = app.run(`(() => { const w = surfUI.win, a = surfToCanvas(w.cx, w.cy), b = surfToCanvas(w.cx + 50, w.cy - 30);
+        model.pointer('press', a[0], a[1]); model.pointer('drag', b[0], b[1]); const moved = [w.cx, w.cy];
+        const h = surfCorners(w).turn, c = surfToCanvas(h[0], h[1]), d = surfToCanvas(w.cx, w.cy + 100);
+        model.pointer('press', c[0], c[1]); model.pointer('drag', d[0], d[1]); return [moved[0], moved[1], w.rotation]; })()`);
+      app.run("surfUI.win = { cx: 300, cy: 200, length: 400, width: 225, rotation: 0 }; surfPlace(false)");
+      // saved with the scene, and put back without the mesh
+      const saved = JSON.stringify(app.run("captureScene()"));
+      const z0 = app.run("Array.from(terrain.z)");
+      app.run("surfRemove()");
+      const gone = app.run("[!!terrain, typeof model.renderBed, (() => { let n = 0; for (const x of solid) n += x; return n; })()]");
+      globalThis.__sc = JSON.parse(saved); app.run("applySavedScene(globalThis.__sc)");
+      const back = app.run("({ on: !!terrain, cell: terrain && terrain.cell, level: terrain && terrain.level, q: terrain && terrain.discharge, mesh: !!surfUI.mesh, render: typeof model.renderBed })");
+      const z1 = app.run("Array.from(terrain.z)"); let dz = 0; for (let q = 0; q < z0.length; q++) dz = Math.max(dz, Math.abs(z0[q] - z1[q]));
+      app.run("surfRemove()");
+      check(used === true && placed[0] === true && placed[1] === true && Math.abs(placed[2] - 600) < 1e-6
+            && T1.on && Math.abs(T1.cell - 2.5) < 1e-9 && T1.render === "function" && T1.placing === false && Math.abs(T1.mid + 3) < 1e-6 && Math.abs(T1.bank) < 1e-6 && T1.dryBank === 1 && T1.wetMid === 0
+            && Math.abs(st.inflowWidth - 100) < 1e-6 && Math.abs(st.inflowSpeed - 0.5) < 1e-6,
+        "surface: a mesh is shown for placing, and run on: the window's ground becomes the terrain and the river reads in m/s",
+        `placing ${placed[0]}, paused ${placed[1]}, first window ${placed[2].toFixed(0)} m; cells ${T1.cell} m, channel bed ${T1.mid.toFixed(2)} m, bank ${T1.bank.toFixed(2)} m (dry ${T1.dryBank === 1}); 100 m3/s through ${st.inflowWidth.toFixed(0)} m of 2 m water at ${st.inflowSpeed.toFixed(2)} m/s`);
+      // the creek (299 to 301 m) lies across two cells; this one (297.5 to 300 m) has it under one of its three sample columns
+      check(Math.abs(T1.creek + 2 / 3) < 0.01, "surface: a creek narrower than a cell lowers its cell's ground by its share, rather than vanishing or taking the whole cell",
+        `a 2 m creek, 2 m deep, under a third of a 2.5 m cell: the cell's ground is ${T1.creek.toFixed(2)} m (bank 0, creek bed -2, a third of it -0.67)`);
+      check(Math.abs(drag[0] - 350) < 0.5 && Math.abs(drag[1] - 170) < 0.5 && Math.abs(drag[2] - Math.PI / 2) < 0.01, "surface: the window follows a drag inside it, and its handle turns it",
+        `dragged to (${drag[0].toFixed(1)}, ${drag[1].toFixed(1)}), turned to ${(drag[2] * 180 / Math.PI).toFixed(1)} degrees`);
+      check(gone[0] === false && gone[1] === "undefined" && gone[2] === 0 && back.on && Math.abs(back.cell - 2.5) < 1e-9 && back.level === -1 && back.q === 100 && back.mesh === false && back.render === "function" && dz < 0.0006,
+        "surface: the terrain is saved with the scene and put back from it without the file; removing it restores the plain river",
+        `removed: terrain ${gone[0]}, ${gone[2]} solid cells; restored: cells ${back.cell} m, level ${back.level} m, ${back.q} m3/s, heights within ${(dz * 1000).toFixed(2)} mm`);
+    }
 
     const k = JSON.parse(keep);
     globalThis.__obs = k.obs;
