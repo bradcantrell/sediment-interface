@@ -143,8 +143,8 @@ const MIN_DEPTH = 0.05;                    // the shallowest water over a submer
 // ── A surface brought in from a modelling program (surface.js), 2026-12-10 ──
 // With a terrain the river runs on real ground. terrain.z is the ground's height in metres at every flow
 // cell (row 0 the window's north edge, NaN where the model has nothing), terrain.cell the cell size in
-// metres, terrain.level the water level. The water surface is still one flat lid at that level, so the
-// depth of a cell is the level less the ground, and ground that stands above the water (or less than
+// metres, terrain.level the water level at the outflow (terrainLevel() for a sloping surface). The water
+// surface is still a rigid lid, so the depth of a cell is the level there less the ground, and ground that stands above the water (or less than
 // TERRAIN_DRY_M under it), and ground the model does not cover, is dry: solid to the flow and to the
 // grains (model.solidCells). Depths go to the solver relative to the deepest water in the window
 // (terrain.dref, metres), since div(h u) = 0 only sees ratios of depth.
@@ -158,7 +158,7 @@ const TERRAIN_DRY_M = 0.05;
 let terrain = null;
 function setTerrain(t) {
   if (t && (!t.z || t.z.length !== NX * NY)) throw new Error('terrain: z must have NX * NY heights');
-  terrain = t ? { z: t.z, cell: t.cell, level: t.level, discharge: t.discharge || 0, dref: 1 } : null;
+  terrain = t ? { z: t.z, cell: t.cell, level: t.level, levelUp: (t.levelUp == null ? t.level : t.levelUp), discharge: t.discharge || 0, dref: 1 } : null;
   depthDirty = true; solidMaskDirty = true; objSig = null;
   if (mac) mac.built = false;
 }
@@ -167,7 +167,38 @@ function terrainGround(i, j) {
   const z = terrain.z[(i - 1) + NX * (j - 1)];
   return z;
 }
-function terrainDry(i, j) { const z = terrainGround(i, j); return !(terrain.level - z >= TERRAIN_DRY_M); }
+// The water surface over column i: the downstream level, or with an upstream level (levelUp) a plane
+// falling from it at the inflow edge to the downstream level at the outflow edge. A river on a gradient
+// needs the slope: under one flat level its upstream end is too deep and its downstream end dry.
+// The lid is still rigid (the surface does not answer to the flow); it only stops being level.
+function terrainLevel(i) { const T = terrain; return T.levelUp + (T.level - T.levelUp) * (Math.min(NX, Math.max(1, i)) - 0.5) / NX; }
+function terrainDry(i, j) { const z = terrainGround(i, j); return !(terrainLevel(i) - z >= TERRAIN_DRY_M); }
+// Speeds in metres a second. The solver runs at the pace the page shows (the inflow speed it is given);
+// with a discharge (m3/s) every speed is scaled so that the water entering carries exactly that much:
+// terrainSpeedScale() times u, v or a face speed is m/s. With no discharge set the scale is 1.
+function terrainSpeedScale() {
+  const T = terrain, M = mac;
+  if (!T || !M || !M.built || !(T.discharge > 0)) return 1;
+  let q = 0;
+  for (let j = 1; j <= NY; j++) { const c = IX(0, j); if (M.openU[c]) q += M.uF[c] * M.hU[c]; }
+  q *= T.dref * T.cell;                        // solver speed x depth (m) x width (m)
+  return q > 0 ? T.discharge / q : 1;
+}
+// What the page reports: the discharge, the wetted inflow section, mean and fastest speeds, the share under water.
+function terrainStats() {
+  const T = terrain, M = mac;
+  if (!T || !M || !M.built) return null;
+  const k = terrainSpeedScale();
+  let area = 0, width = 0, wet = 0, fast = 0, sum = 0, n = 0;
+  for (let j = 1; j <= NY; j++) { const c = IX(0, j); if (M.openU[c]) { area += M.hU[c] * T.dref * T.cell; width += T.cell; } }
+  for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) {
+    const c = IX(i, j); if (!solid[c]) wet++;
+    if (M.active[c]) { const sp = k * Math.hypot(u[c], v[c]); sum += sp; n++; if (sp > fast) fast = sp; }
+  }
+  let qIn = 0; for (let j = 1; j <= NY; j++) { const c = IX(0, j); if (M.openU[c]) qIn += M.uF[c] * M.hU[c]; }
+  return { discharge: k * qIn * T.dref * T.cell, inflowArea: area, inflowWidth: width, inflowSpeed: area > 0 ? k * qIn * T.dref * T.cell / area : 0,
+           meanSpeed: n ? sum / n : 0, maxSpeed: fast, wetShare: wet / (NX * NY), deepest: T.dref, scale: k };
+}
 function rebuildTerrainDepth() {
   if (!depthGrid) depthGrid = new Float32Array(SIZE);
   const M_PER_PX = WATER_DEPTH_M / WATER_DEPTH_PX, T = terrain, qx = cellW / 4, qy = cellH / 4;
@@ -179,9 +210,10 @@ function rebuildTerrainDepth() {
     const c = IX(i, j);
     if (terrainDry(i, j)) { hm[c] = 0; continue; }
     let z = terrainGround(i, j);
-    if (objHasSub && objSubM[c] > -Infinity) z = Math.max(z, T.level + objSubM[c]);
+    const lv = terrainLevel(i);
+    if (objHasSub && objSubM[c] > -Infinity) z = Math.max(z, lv + objSubM[c]);
     if (hasDepo) { const x = i * cellW, y = j * cellH; z += M_PER_PX * 0.25 * (depoZ(x - qx, y - qy) + depoZ(x + qx, y - qy) + depoZ(x - qx, y + qy) + depoZ(x + qx, y + qy)); }
-    hm[c] = Math.max(TERRAIN_DRY_M, T.level - z);
+    hm[c] = Math.max(TERRAIN_DRY_M, lv - z);
     if (hm[c] > deep) deep = hm[c];
   }
   T.dref = deep > 0 ? deep : 1;

@@ -634,6 +634,41 @@ module.exports = function ({ app, S, check }) {
     check(Math.abs(d0 - 1) < 1e-6 && Math.abs((d0 - d1) - 0.2) < 0.01 && back[0] === true && back[1] === 0, "terrain: deposit takes depth off the water at its usual scale, and removing the terrain restores the plain river",
       `1 m of water, ${d1.toFixed(3)} m with 64 px (0.2 m) of deposit; without the terrain: depths as before ${back[0]}, ${back[1]} solid cells`);
 
+    // 7. a river on a gradient: the bed falls 2 m along the reach. Under one flat level, set for 1 m of water
+    //    at the outflow, the upstream half of the bed stands above the water: dry, and nothing flows. With an
+    //    upstream level 2 m higher the surface runs parallel to the bed, the water is 1 m deep all along and
+    //    the speed is the same from end to end.
+    const fall = (i) => -2 * (i - 0.5) / NX;               // the bed: 0 m at the inflow edge to -2 m at the outflow
+    const runT = (t, frames = 200) => { globalThis.__tz = new Float32Array(NX * NY); for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) globalThis.__tz[i + NX * j] = fall(i + 1);
+      globalThis.__tt = Object.assign({ z: globalThis.__tz, cell: 2.5 }, t);
+      app.run("obstacles = []; friction = 0; fricDirty = true; inflowVel = 2.5; depoGrid.fill(0); setTerrain(globalThis.__tt); buildSolidMask(); restartFlow(false)");
+      for (let q = 0; q < frames; q++) app.run("simTime += DT; model.step()"); };
+    const dAt = (i) => app.run(`depthGrid[IX(${i}, 45)] * terrain.dref`);
+    runT({ level: -1 });
+    const flatDry = app.run("(() => { let n = 0; for (let i = 1; i <= NX; i++) n += solid[IX(i, 45)]; return n; })()"), flatU = uAt(155, 45);
+    runT({ level: -1, levelUp: 1 });
+    const slopeD = [dAt(1), dAt(80), dAt(NX)], slopeU = [uAt(5, 45), uAt(80, 45), uAt(155, 45)];
+    check(flatDry > 0.45 * NX && flatDry < 0.6 * NX && flatU === 0
+          && slopeD.every(d => Math.abs(d - 1) < 0.02) && slopeU.every(x => Math.abs(x - 2.5) < 0.1),
+      "terrain: with an upstream level the water surface slopes with the river, and the depth and the speed hold along it",
+      `one flat level: ${flatDry} of ${NX} cells along the reach dry, speed ${flatU}; sloping: ${slopeD.map(d => d.toFixed(2)).join(", ")} m deep, speed ${slopeU.map(x => x.toFixed(2)).join(", ")}`);
+    // a slope too steep for the bed dries the upstream end out instead of inventing water
+    runT({ level: -1, levelUp: -0.5 }, 5);
+    const dryUp = app.run("solid[IX(1, 45)] + solid[IX(20, 45)]"), wetDown = app.run("solid[IX(150, 45)]");
+    check(dryUp === 2 && wetDown === 0, "terrain: where the sloping surface lies under the ground, the ground is dry", `inflow end dry ${dryUp === 2}, outflow end wet ${wetDown === 0}`);
+
+    // 8. speeds in metres a second: 90 m3/s through a section 225 m wide and 2 m deep is 0.2 m/s, and four
+    //    times that over a rise that leaves 0.5 m of water; with no discharge set the speeds are the solver's
+    globalThis.__tz = new Float32Array(NX * NY); for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) globalThis.__tz[i + NX * j] = (i >= 70 && i < 90) ? -0.5 : -2;
+    globalThis.__tt = { z: globalThis.__tz, cell: 2.5, level: 0, discharge: 90 };
+    app.run("setTerrain(globalThis.__tt); buildSolidMask(); restartFlow(false)"); for (let q = 0; q < 300; q++) app.run("simTime += DT; model.step()");
+    const st = app.run("terrainStats()"), sc = st.scale, vDeep = sc * uAt(30, 45), vRise = sc * uAt(80, 45);
+    app.run("terrain.discharge = 0"); const sc0 = app.run("terrainSpeedScale()");
+    check(Math.abs(st.discharge - 90) < 1e-6 && Math.abs(st.inflowArea - 450) < 0.01 && Math.abs(st.inflowSpeed - 0.2) < 1e-6 && Math.abs(vDeep - 0.2) < 0.01 && Math.abs(vRise - 0.8) < 0.04 && sc0 === 1,
+      "terrain: with a discharge the speeds read in metres a second",
+      `${st.discharge.toFixed(1)} m3/s through ${st.inflowArea.toFixed(0)} m2: ${vDeep.toFixed(3)} m/s in 2 m of water, ${vRise.toFixed(3)} m/s in 0.5 m (0.200 and 0.800 expected); fastest ${st.maxSpeed.toFixed(2)} m/s; scale without a discharge ${sc0}`);
+    app.run("setTerrain(null); buildSolidMask(); rebuildDepthGrid()");
+
     const k = JSON.parse(keep);
     globalThis.__obs = k.obs;
     app.run(`obstacles = globalThis.__obs; friction = ${k.fric}; fricDirty = true; inflowVel = ${k.inflow}; solidMaskDirty = true; buildSolidMask(); restartFlow(false)`);
