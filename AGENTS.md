@@ -25,6 +25,9 @@ layer a change belongs to before making it.
 The same split applies to tests: `dev/headless_harness.js` (interface), `dev/model_checks.js`
 (river model), `dev/site_checks.js` (this site).
 
+`surface.js` (2026-12-10) reads a surface modelled in Rhino or Blender (OBJ, real metres) into a grid of
+heights; `dev/surface_checks.js` checks it. Stage 1 of imported surfaces: no page loads it yet.
+
 Rules:
 
 - **Nothing about water goes in `index.html`.** No solver, no flow parameters, no model
