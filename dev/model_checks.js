@@ -667,6 +667,21 @@ module.exports = function ({ app, S, check }) {
     check(Math.abs(st.discharge - 90) < 1e-6 && Math.abs(st.inflowArea - 450) < 0.01 && Math.abs(st.inflowSpeed - 0.2) < 1e-6 && Math.abs(vDeep - 0.2) < 0.01 && Math.abs(vRise - 0.8) < 0.04 && sc0 === 1,
       "terrain: with a discharge the speeds read in metres a second",
       `${st.discharge.toFixed(1)} m3/s through ${st.inflowArea.toFixed(0)} m2: ${vDeep.toFixed(3)} m/s in 2 m of water, ${vRise.toFixed(3)} m/s in 0.5 m (0.200 and 0.800 expected); fastest ${st.maxSpeed.toFixed(2)} m/s; scale without a discharge ${sc0}`);
+    // 9. the inflow through part of the edge: a level bed 2 m under the water, the river let in between 50 m
+    //    and 125 m along the 225 m edge. Only those faces bring water, the whole discharge is theirs, the
+    //    water spreads to fill the section downstream, and the grains come in where the water does.
+    globalThis.__tz = new Float32Array(NX * NY).fill(-2);
+    globalThis.__tt = { z: globalThis.__tz, cell: 2.5, level: 0, discharge: 60, inflow: [125, 50] };
+    app.run("setTerrain(globalThis.__tt); buildSolidMask(); restartFlow(false)"); for (let q = 0; q < 400; q++) app.run("simTime += DT; model.step()");
+    const seg = app.run("(() => { let open = 0, first = 0, last = 0; for (let j = 1; j <= NY; j++) if (mac.openU[IX(0, j)]) { open++; if (!first) first = j; last = j; } return [open, first, last]; })()");
+    const st9 = app.run("terrainStats()"), qCols = [0, 40, 155].map(colQ), far = [uAt(150, 10), uAt(150, 45), uAt(150, 80)];
+    const ys = app.run("(() => { const a = []; for (let k = 0; k < 400; k++) a.push(spawnParticle().y / cellH, respawnParticle().y / cellH); return [Math.min(...a), Math.max(...a)]; })()");
+    app.run("setTerrainInflow(null)"); for (let q = 0; q < 5; q++) app.run("simTime += DT; model.step()");
+    const openAll = app.run("(() => { let n = 0; for (let j = 1; j <= NY; j++) n += mac.openU[IX(0, j)]; return n; })()");
+    check(seg[0] === 30 && seg[1] === 21 && seg[2] === 50 && Math.abs(st9.inflowWidth - 75) < 1e-9 && Math.abs(st9.discharge - 60) < 1e-6 && Math.abs(st9.inflowSpeed - 0.4) < 1e-6
+          && Math.max(...qCols) - Math.min(...qCols) < 0.005 * qCols[0] && far.every(x => x > 0.2 * 2.5 / 3) && ys[0] >= 20 && ys[1] <= 50 && openAll === NY,
+      "terrain: the river can come in through part of the edge, with the whole discharge, and the grains with it",
+      `faces ${seg[1]} to ${seg[2]} open (${seg[0]} of ${NY}), ${st9.inflowWidth} m wide, ${st9.discharge.toFixed(1)} m3/s at ${st9.inflowSpeed.toFixed(2)} m/s; discharge by column ${qCols.map(x => x.toFixed(2)).join(", ")}; near the outflow the speed across the section is ${far.map(x => x.toFixed(2)).join(", ")}; grains enter between rows ${ys[0].toFixed(1)} and ${ys[1].toFixed(1)}; with the segment cleared ${openAll} faces open`);
     app.run("setTerrain(null); buildSolidMask(); rebuildDepthGrid()");
 
     const k = JSON.parse(keep);

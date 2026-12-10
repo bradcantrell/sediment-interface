@@ -158,7 +158,8 @@ const TERRAIN_DRY_M = 0.05;
 let terrain = null;
 function setTerrain(t) {
   if (t && (!t.z || t.z.length !== NX * NY)) throw new Error('terrain: z must have NX * NY heights');
-  terrain = t ? { z: t.z, cell: t.cell, level: t.level, levelUp: (t.levelUp == null ? t.level : t.levelUp), discharge: t.discharge || 0, dref: 1 } : null;
+  terrain = t ? { z: t.z, cell: t.cell, level: t.level, levelUp: (t.levelUp == null ? t.level : t.levelUp), discharge: t.discharge || 0, dref: 1,
+                  inflow: t.inflow ? [Math.min(t.inflow[0], t.inflow[1]), Math.max(t.inflow[0], t.inflow[1])] : null } : null;
   depthDirty = true; solidMaskDirty = true; objSig = null;
   if (mac) mac.built = false;
 }
@@ -173,6 +174,21 @@ function terrainGround(i, j) {
 // The lid is still rigid (the surface does not answer to the flow); it only stops being level.
 function terrainLevel(i) { const T = terrain; return T.levelUp + (T.level - T.levelUp) * (Math.min(NX, Math.max(1, i)) - 0.5) / NX; }
 function terrainDry(i, j) { const z = terrainGround(i, j); return !(terrainLevel(i) - z >= TERRAIN_DRY_M); }
+// Where the water comes in. By default every wet cell of the inflow edge that reaches the outflow. With
+// terrain.inflow = [a, b], metres along that edge from its north end, only the faces between a and b are
+// open: a site whose river enters through part of the edge, the rest being still water or another body.
+// Water behind the closed part of the edge is still in the flow, it just brings nothing in.
+function terrainInflowOpen(j) {
+  const T = terrain;
+  if (!T || !T.inflow) return true;
+  const y = (j - 0.5) * T.cell;                // the face's centre along the edge
+  return y >= T.inflow[0] && y <= T.inflow[1];
+}
+function setTerrainInflow(seg) {
+  if (!terrain) return;
+  terrain.inflow = seg ? [Math.min(seg[0], seg[1]), Math.max(seg[0], seg[1])] : null;
+  if (mac) mac.built = false;
+}
 // Speeds in metres a second. The solver runs at the pace the page shows (the inflow speed it is given);
 // with a discharge (m3/s) every speed is scaled so that the water entering carries exactly that much:
 // terrainSpeedScale() times u, v or a face speed is m/s. With no discharge set the scale is 1.
@@ -481,7 +497,7 @@ function macRebuild() {
   for (let j = 1; j <= NY; j++) {
     for (let i = 0; i <= NX; i++) {
       let c = IX(i, j);
-      openU[c] = (i === 0) ? active[c+1] : (i === NX ? active[c] : (active[c] && active[c+1] ? 1 : 0));
+      openU[c] = (i === 0) ? (active[c+1] && terrainInflowOpen(j) ? 1 : 0) : (i === NX ? active[c] : (active[c] && active[c+1] ? 1 : 0));
       hU[c] = i === 0 ? hCell(c+1) : (i === NX ? hCell(c) : hFace(c, c+1));
     }
   }
@@ -908,8 +924,20 @@ function nearBed(x, y) {
 // SEDIMENT ENTERING THE REACH
 // ─────────────────────────────────────────────
 // Sediment comes in with the water, at the inflow edge.
+// On a terrain: through an open inflow face, picked by how much water it brings (terrainSpawnY()).
+function terrainSpawnY() {
+  const M = mac;
+  if (!terrain || !M || !M.built) return null;
+  let tot = 0;
+  for (let j = 1; j <= NY; j++) { const c = IX(0, j); if (M.openU[c]) tot += M.hU[c] * Math.max(M.uF[c], 1e-6); }
+  if (!(tot > 0)) return null;
+  let r = random(0, tot);
+  for (let j = 1; j <= NY; j++) { const c = IX(0, j); if (!M.openU[c]) continue; r -= M.hU[c] * Math.max(M.uF[c], 1e-6); if (r <= 0) return (j - 0.5 + random(-0.5, 0.5)) * cellH; }
+  return null;
+}
 function spawnParticle() {
-  let x = random(cellW, cellW * 3), y = random(cellH, height - cellH);
+  const ty = terrainSpawnY();
+  let x = random(cellW, cellW * 3), y = ty !== null ? ty : random(cellH, height - cellH);
   return { x, y, vx: random(inflowVel*0.5, inflowVel*1.2) * cellW, vy: random(-0.3,0.3)*cellH, born: simTime - random(0, MAX_PARTICLE_AGE) };
 }
 
@@ -917,7 +945,9 @@ function spawnParticle() {
 // bed is, so the supply follows the channel that was drawn.
 function respawnParticle() {
   let spawnX = random(cellW, cellW*3), spawnY;
-  if (bedPoints.length >= 2) {
+  const ty = terrainSpawnY();
+  if (ty !== null) spawnY = ty;
+  else if (bedPoints.length >= 2) {
     let yLo=cellH, yHi=height-cellH, found=false;
     for (let sy=cellH; sy<height-cellH; sy+=4) { if(bedZ(spawnX,sy)>5){if(!found){yLo=sy;found=true;}yHi=sy;} }
     spawnY = found && yHi>yLo ? random(yLo,yHi) : random(cellH,height-cellH);
