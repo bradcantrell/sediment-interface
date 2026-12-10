@@ -94,12 +94,21 @@ console.log('=== imported surfaces ===');
   const ground = gridOBJ(() => 1, 0, 160, 0, 90, 2, 2, { name: 'terrain' });
   const deckV = 'o deck\nv 40 20 3\nv 80 20 3\nv 80 60 3\nv 40 60 3\nf -4 -3 -2 -1';                       // counted back from the last vertex
   const wall = 'o wall\nv 100 10 0\nv 100 80 0\nv 100 80 5\nv 100 10 5\nf -4 -3 -2 -1';
-  const m = SURFACE.parseOBJ([ground, deckV, wall].join('\n')), w = SURFACE.fitWindow(m), g = SURFACE.heightGrid(m, w, NX, NY);
+  const m = SURFACE.parseOBJ([ground, deckV, wall].join('\n')), w = SURFACE.fitWindow(m), g = SURFACE.heightGrid(m, w, NX, NY, { groups: ['terrain', 'deck', 'wall'] });
   let bad = 0; for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) { const [x, y] = centre(w, NX, NY, i, j), want = (x > 40 && x < 80 && y > 20 && y < 60) ? 3 : 1; if (Math.abs(g.z[i + NX * j] - want) > 1e-6) bad++; }
   check(bad === 0 && g.zMax === 3, 'where surfaces overlap the highest is kept, and a vertical wall adds nothing', `${bad} cells wrong, top ${g.zMax} m`);
   check(m.groups.map(q => q.name).join() === 'terrain,deck,wall', 'named objects stay apart', m.groups.map(q => `${q.name} ${q.tris.length / 9}`).join(', '));
-  const only = SURFACE.heightGrid(m, w, NX, NY, { groups: ['terrain'] });
-  check(only.zMax === 1 && only.covered === 1, 'the grid can be made from the terrain alone', `top ${only.zMax} m`);
+  const only = SURFACE.heightGrid(m, w, NX, NY);
+  check(only.zMax === 1 && only.covered === 1 && SURFACE.terrainGroups(m).join() === 'terrain', 'left to itself the grid is the ground alone: what stands on it is not ground', `ground: ${SURFACE.terrainGroups(m).join()}; top ${only.zMax} m`);
+  // what stands on it: the deck (a slab 40 m by 40 m, its top at 3 m) and the wall, as outlines seen from above
+  const st = SURFACE.structures(m), deck = st.find(q => q.name === 'deck') || { outline: [] }, xs = deck.outline.map(p => p[0]), ys = deck.outline.map(p => p[1]);
+  check(st.length === 1 && deck.outline.length === 4 && Math.min(...xs) === 40 && Math.max(...xs) === 80 && Math.min(...ys) === 20 && Math.max(...ys) === 60 && deck.top === 3 && Math.abs(deck.centre[0] - 60) < 1e-9,
+    'a structure comes through as its outline from above and its top; a wall seen edge-on has no outline and is left out', st.map(q => `${q.name}: ${q.outline.length} corners, top ${q.top} m`).join('; '));
+  // with no group named for the ground, the one that covers the most is the ground
+  const un = SURFACE.parseOBJ(gridOBJ(() => 0, 0, 100, 0, 60, 2, 2, { name: 'Layer 01' }) + '\no Box\nv 10 10 0\nv 20 10 0\nv 20 30 0\nv 10 30 0\nv 10 10 4\nv 20 10 4\nv 20 30 4\nv 10 30 4\nf -8 -7 -6 -5\nf -4 -3 -2 -1\nf -8 -7 -3 -4');
+  const us = SURFACE.structures(un);
+  check(SURFACE.terrainGroups(un).join() === 'Layer 01' && us.length === 1 && us[0].name === 'Box' && us[0].top === 4 && us[0].base === 0 && us[0].outline.length === 4,
+    'with nothing named for the ground, the widest group is the ground and the rest stand on it', `ground: ${SURFACE.terrainGroups(un).join()}; ${us.map(q => `${q.name} ${q.base} to ${q.top} m`).join('; ')}`);
 }
 
 // 8. what real exports contain: normals and texture coordinates, groups, comments, blank lines, an unknown line

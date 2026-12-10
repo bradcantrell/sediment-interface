@@ -24,6 +24,13 @@
 // edge of the site window it becomes an opening there, as long as the stretch of edge it covers. A number
 // at the end of an inflow's name is its discharge in m3/s (inflow_30, 'inflow 12.5').
 //
+// The ground and what stands on it (stage 5). The ground is the groups named for it (terrain, ground, topo,
+// site, land, bed, dem, surface, anywhere in the name) or, with none so named, the group that covers the
+// most ground. Every other group with faces that is not a marker is a structure (SURFACE.structures): its
+// outline seen from above (the convex hull of its points, so a hooked or hollow shape is filled in) and its
+// top and base, for the page to make an object of that can be moved. Structures are not part of the
+// height grid: the ground under them is the ground's own.
+//
 // The site window is a rectangle on the model, in metres: { cx, cy (its centre), length (along the
 // flow, the grid's x), width, rotation (radians, anticlockwise seen from above) }. Seen from above with
 // north up and no rotation, column 0 is its west edge and row 0 its north edge, as on the screen.
@@ -105,9 +112,9 @@ const SURFACE = (() => {
     // world (x, y) -> grid (column, row), continuous; cell (i, j) has its centre at (i + 0.5, j + 0.5)
     const gi = (x, y) => (((x - win.cx) * co + (y - win.cy) * si) + win.length / 2) / cellL;
     const gj = (x, y) => (win.width / 2 - (-(x - win.cx) * si + (y - win.cy) * co)) / cellW;
-    const want = opts.groups ? new Set(opts.groups) : null;
+    const want = new Set(opts.groups || terrainGroups(model));           // by default the ground alone: no markers, no structures
     for (const g of model.groups) {
-      if (want ? !want.has(g.name) : openingName(g.name)) continue;      // a marker for an opening is not ground
+      if (!want.has(g.name)) continue;
       const T = g.tris;
       for (let q = 0; q < T.length; q += 9) {
         const ax = gi(T[q], T[q + 1]), ay = gj(T[q], T[q + 1]), az = T[q + 2];
@@ -168,6 +175,38 @@ const SURFACE = (() => {
     return out;
   }
 
-  return { parseOBJ, fitWindow, heightGrid, openings, openingName };
+  // the names of the groups that are the ground
+  function terrainGroups(model) {
+    const solid = model.groups.filter(g => g.tris.length && !openingName(g.name));
+    const named = solid.filter(g => /terrain|ground|topo|site|land|bed|dem|surface/i.test(g.name));
+    if (named.length) return named.map(g => g.name);
+    let best = null, area = -1;
+    for (const g of solid) { const a = (g.bounds.max[0] - g.bounds.min[0]) * (g.bounds.max[1] - g.bounds.min[1]); if (a > area) { area = a; best = g; } }
+    return best ? [best.name] : [];
+  }
+  // the convex hull of points [[x, y], ...], anticlockwise (Andrew's monotone chain)
+  function hull(pts) {
+    const P = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    if (P.length < 3) return P;
+    const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]), lo = [], up = [];
+    for (const p of P) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+    for (let k = P.length - 1; k >= 0; k--) { const p = P[k]; while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
+    lo.pop(); up.pop(); return lo.concat(up);
+  }
+  // What stands on the ground: [{ name, outline: [[x, y], ...] in model metres, top, base, centre: [x, y] }]
+  function structures(model) {
+    const ground = new Set(terrainGroups(model)), out = [];
+    for (const g of model.groups) {
+      if (!g.tris.length || ground.has(g.name) || openingName(g.name)) continue;
+      const pts = [], seen = new Set();
+      for (let q = 0; q < g.tris.length; q += 3) { const k = g.tris[q].toFixed(3) + ',' + g.tris[q + 1].toFixed(3); if (!seen.has(k)) { seen.add(k); pts.push([g.tris[q], g.tris[q + 1]]); } }
+      const h = hull(pts); if (h.length < 3) continue;
+      let cx = 0, cy = 0; for (const p of h) { cx += p[0]; cy += p[1]; }
+      out.push({ name: g.name, outline: h, top: g.bounds.max[2], base: g.bounds.min[2], centre: [cx / h.length, cy / h.length] });
+    }
+    return out;
+  }
+
+  return { parseOBJ, fitWindow, heightGrid, openings, openingName, terrainGroups, structures };
 })();
 if (typeof module !== 'undefined') module.exports = SURFACE;

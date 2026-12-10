@@ -942,6 +942,37 @@ module.exports = function ({ app, S, check }) {
         `after ${(run.time / 3600).toFixed(1)} h of the bed's time: cut ${(-run.min).toFixed(2)} m, built ${run.max.toFixed(2)} m; on the hump's face the ground went from ${run.z0.toFixed(2)} to ${(run.z0 + run.dz).toFixed(2)} m, shown ${run.shown.toFixed(2)}, exported ${expZ.toFixed(2)}, restored change ${back.dz.toFixed(3)} m`);
     }
 
+    // 15. what stands on the ground (stage 5): a level bed 3 m under the water with a pier (10 m by 20 m, standing 1.5 m
+    //     above the water) and a sill right across the channel downstream of it (its crest 1 m under the water)
+    {
+      const S2 = require('../surface.js'); globalThis.SURFACE = S2;
+      const box = (name, x0, x1, y0, y1, z0, z1) => `o ${name}\n` + [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]].map(p => 'v ' + p.join(' ')).join('\n') + '\nf -8 -7 -6 -5\nf -4 -3 -2 -1\nf -8 -7 -3 -4\nf -6 -5 -1 -2';
+      globalThis.__mesh = S2.parseOBJ(['o riverbed', 'v 0 0 -3', 'v 400 0 -3', 'v 400 225 -3', 'v 0 225 -3', 'f 1 2 3 4', box('pier', 100, 110, 100, 120, -3, 1.5), box('sill', 250, 260, 0, 225, -3, -1)].join('\n'));
+      app.run("obstacles = [{ type: 'circle', x: 300, y: 300, w: 40, h: 40, size: 40, rotation: 0, clips: [{ start: 0, dur: Infinity }] }]; surfUse(globalThis.__mesh, 'pier.obj'); surfUI.level = 0; surfUI.discharge = 400; surfApply()");
+      for (let q = 0; q < 300; q++) app.run("simTime += DT; model.step()");
+      const obs = app.run("obstacles.map(o => ({ type: o.type, name: o.name, top: o.top, x: o.x / cellW, y: o.y / cellH, w: (Math.max(...o.points.map(p => p.x)) - Math.min(...o.points.map(p => p.x))) / cellW, h: (Math.max(...o.points.map(p => p.y)) - Math.min(...o.points.map(p => p.y))) / cellH, from: !!o.fromModel }))");
+      const pier = obs.find(o => o.name === 'pier') || {}, sill = obs.find(o => o.name === 'sill') || {};
+      // the pier's centre is 105 m from the west edge and 115 m from the north (225 - 110): cells 43 and 47 (one cell of ring, 2.5 m cells)
+      const flow = app.run("({ inPier: solid[IX(43, 47)], bed: terrain.z[42 + NX * 46], beside: Math.abs(u[IX(43, 38)]), up: u[IX(20, 45)], overSill: u[IX(103, 20)], deepSill: depthGrid[IX(103, 20)] * terrain.dref, sillSolid: solid[IX(103, 20)] })");
+      check(obs.length === 2 && pier.type === 'poly' && pier.from && Math.abs(pier.top - 1.5) < 1e-9 && Math.abs(pier.x - 43) < 0.01 && Math.abs(pier.y - 47) < 0.01 && Math.abs(pier.w - 4) < 0.01 && Math.abs(pier.h - 8) < 0.01
+            && Math.abs(sill.top + 1) < 1e-9 && Math.abs(sill.h - 90) < 0.01,
+        "structures: what stands on the model's ground comes in as objects, each at its place, with its outline and its top above or below the water",
+        obs.map(o => `${o.name}: at cell ${o.x.toFixed(1)}, ${o.y.toFixed(1)}, ${(o.w * 2.5).toFixed(0)} by ${(o.h * 2.5).toFixed(0)} m, top ${o.top} m from the water`).join("; ") + " (the scene's earlier object cleared)");
+      check(flow.inPier === 1 && Math.abs(flow.bed + 3) < 1e-6 && flow.beside > flow.up * 1.02 && flow.sillSolid === 0 && Math.abs(flow.deepSill - 1) < 0.05 && flow.overSill > 2.5 * flow.up,
+        "structures: the river goes round the one that stands out of the water and over the one under it, and the ground beneath them is the ground's own",
+        `the pier's cell is solid, the bed under it ${flow.bed.toFixed(2)} m; speed ${flow.up.toFixed(2)} upstream, ${flow.beside.toFixed(2)} beside the pier, ${flow.overSill.toFixed(2)} over the sill in ${flow.deepSill.toFixed(2)} m of water`);
+      // moved by hand, it stays where it was put while the river runs; running on the window again puts the model's back
+      app.run("(() => { const o = obstacles.find(q => q.name === 'pier'); o.x += 20 * cellW; solidMaskDirty = true; buildSolidMask(); obstacles.push({ type: 'circle', x: 60 * cellW, y: 20 * cellH, w: 30, h: 30, size: 30, rotation: 0, top: 0.5, clips: [{ start: 0, dur: Infinity }] }); })()");
+      for (let q = 0; q < 20; q++) app.run("simTime += DT; model.step()");
+      const movedTo = app.run("[solid[IX(63, 47)], solid[IX(43, 47)], obstacles.length]");
+      app.run("surfApply()");
+      const again = app.run("[obstacles.find(q => q.name === 'pier').x / cellW, obstacles.length, obstacles.filter(q => !q.fromModel).length]");
+      app.run("surfRemove(); obstacles = []; solidMaskDirty = true; buildSolidMask()");
+      check(movedTo[0] === 1 && movedTo[1] === 0 && movedTo[2] === 3 && Math.abs(again[0] - 43) < 0.01 && again[1] === 3 && again[2] === 1,
+        "structures: an imported structure moves like any object; running on the window again puts the model's back and keeps what was drawn by hand",
+        `moved 50 m downstream: solid there ${movedTo[0]}, where it was ${movedTo[1]}; after running again the pier is at cell ${again[0].toFixed(1)}, ${again[1]} objects, ${again[2]} drawn by hand`);
+    }
+
     // the canvas back to the size it had (the mock's window is the canvas, one sidebar wider than the canvas it gives)
     app.run(`resizeCanvas(${W0} + SIDEBAR_W, ${H0}); windowResized()`);
     const sizeBack = app.run("[width, height]");

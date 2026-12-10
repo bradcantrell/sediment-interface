@@ -1448,8 +1448,34 @@ function surfApply() {
   U.fine = SURFACE.heightGrid(U.mesh, U.win, NX * SURF_FINE, NY * SURF_FINE);
   if (U.fresh) { obstacles = []; selectedIdx = -1; U.fresh = false; }     // moving the window later keeps what was placed on the site
   surfStart(surfCellGrid(U.fine), U.win.length / NX);
+  U.structures = surfStructures();
   surfPlace(false);
   return true;
+}
+// What stands on the ground in the model (stage 5): each structure becomes an object of the page's own, a
+// freeform shape with the structure's outline from above, where it stands inside the window, its top as far
+// above or below the water there as the model has it. From then on it is an object like any drawn here: it
+// can be moved, turned, resized, given another height, timed, deleted. Running on the window again puts the
+// model's structures back where the model has them (ob.fromModel marks them); what was drawn by hand stays.
+function surfStructures() {
+  const U = surfUI;
+  if (!U.mesh || !U.win || typeof SURFACE === 'undefined' || !SURFACE.structures) return 0;
+  obstacles = obstacles.filter(o => !o.fromModel);
+  const w = U.win, co = Math.cos(w.rotation || 0), si = Math.sin(w.rotation || 0), cell = w.length / NX;
+  const toCanvas = (x, y) => { const dx = x - w.cx, dy = y - w.cy, u = dx * co + dy * si + w.length / 2, v = w.width / 2 - (-dx * si + dy * co);      // u from the west edge, v from the north
+    return [(1 + u / cell) * cellW, (1 + v / cell) * cellH]; };
+  let n = 0;
+  for (const st of SURFACE.structures(U.mesh)) {
+    const pts = st.outline.map(p => toCanvas(p[0], p[1]));
+    let cx = 0, cy = 0; for (const p of pts) { cx += p[0]; cy += p[1]; } cx /= pts.length; cy /= pts.length;
+    if (cx < cellW || cx > width - cellW || cy < cellH || cy > height - cellH) continue;          // it stands outside the window
+    const col = Math.min(NX, Math.max(1, Math.floor(cx / cellW)));
+    obstacles.push({ type: 'poly', x: cx, y: cy, rotation: 0, points: pts.map(p => ({ x: p[0] - cx, y: p[1] - cy })), clips: [{ start: 0, dur: Infinity }],
+                     top: Math.round((st.top - terrainLevel(col)) * 100) / 100, name: st.name, fromModel: true });
+    n++;
+  }
+  selectedIdx = -1; solidMaskDirty = true; buildSolidMask(); objSig = null;
+  return n;
 }
 // A terrain goes under the river: the bed drawing becomes the terrain's, the bed editor closes, the run starts again.
 function surfStart(z, cell) {
@@ -1611,7 +1637,7 @@ registerModel({
        <p><b>zone μ</b> and <b>brush r</b> belong to the friction brush, which comes after the toggles. <b>reset</b> puts all of these back.</p>` },
     { id: 'river-surface', after: 'river-physics', target: '#surf-import', title: 'A site of your own', text:
       `<p><b>import surface</b> brings in a site of your own, a surface modeled in Rhino or Blender and saved as an OBJ file in meters. The file is read in your browser and is not uploaded. The whole model appears from above with a window on it. Drag the window onto the stretch you want, turn it with the round handle so the water runs in at the edge drawn bright with an arrow and out at the opposite edge, and set the <b>site length</b> in meters. The grid has the same number of cells whatever the size, so the smaller the site, the finer the detail the river can resolve.</p>
-       <p><b>run on it</b> starts the river on that ground. The <b>water level</b>, in meters on the model's own heights, decides what is wet and what is dry. Set an <b>upstream level</b> higher than the water level and the water surface slopes, for a river that drops along its course. Give it a <b>discharge</b> in cubic meters per second and the line under the settings shows the speeds in meters per second. <b>roughness</b> is how much the bed holds the water back, as Manning's n. A rougher bed slows shallow water more than deep, so more of the river keeps to its channel. With <b>erosion</b> on and a discharge set, the water carries the ground itself. Fast water cuts the bed and the sand settles where the water slows, a bank falls in when the bed beside it is cut away, and the cut ground shows red and the built ground yellow. <b>grain size</b> sets how easily the bed moves and <b>bed speed-up</b> runs the bed faster than the water, since a real bed takes hours and days to change. <b>openings</b> lists where water comes in and where it leaves. Each has an edge of the site, a stretch of that edge in meters, and for an inflow its own discharge, so a tributary can join from the side. Layers in your model named inflow or outflow set these for you where they meet the window's edge, and a number at the end of an inflow's name is its discharge.</p>
+       <p><b>run on it</b> starts the river on that ground. The <b>water level</b>, in meters on the model's own heights, decides what is wet and what is dry. Set an <b>upstream level</b> higher than the water level and the water surface slopes, for a river that drops along its course. Give it a <b>discharge</b> in cubic meters per second and the line under the settings shows the speeds in meters per second. <b>roughness</b> is how much the bed holds the water back, as Manning's n. A rougher bed slows shallow water more than deep, so more of the river keeps to its channel. With <b>erosion</b> on and a discharge set, the water carries the ground itself. Fast water cuts the bed and the sand settles where the water slows, a bank falls in when the bed beside it is cut away, and the cut ground shows red and the built ground yellow. <b>grain size</b> sets how easily the bed moves and <b>bed speed-up</b> runs the bed faster than the water, since a real bed takes hours and days to change. <b>openings</b> lists where water comes in and where it leaves. Each has an edge of the site, a stretch of that edge in meters, and for an inflow its own discharge, so a tributary can join from the side. Layers in your model named inflow or outflow set these for you where they meet the window's edge, and a number at the end of an inflow's name is its discharge. Anything else in the model that stands on the ground, a pier, a groyne, a weir, comes in as an object you can move, turn and give another height, like the ones you draw here.</p>
        <p>The water surface here is a flat or evenly sloping sheet, so it does not pile up behind things the way real water does, and the speeds are an estimate from that simpler surface. The site is saved with the scene in your browser, and <b>export case</b> writes the site at its real size.</p>` },
     { id: 'river-fric', after: 'toggles', target: '#toggle-fric', title: 'Painting roughness', text:
       `<p><b>fric</b> lets you paint rough ground onto the site, like a reed bed, a planted bank or a stretch of riprap. Click it once for <b>fric+</b> and drag on the site to paint roughness on. Click again for <b>fric-</b> to rub it off, and once more to stop painting.</p>
@@ -1656,7 +1682,7 @@ registerModel({
           const file = this.files && this.files[0]; if (!file) return;
           surfNote('reading ' + file.name + ' ...');
           surfLoadLib(() => { const rd = new FileReader();
-            rd.onload = () => { try { const m = SURFACE.parseOBJ(String(rd.result)); if (surfUse(m, file.name)) surfNote(`${m.counts.triangles.toLocaleString()} triangles, read as ${m.up.toUpperCase()}-up. Place the window, set the water level, then run on it.`); } catch (e) { surfNote('That file could not be read: ' + e.message); } };
+            rd.onload = () => { try { const m = SURFACE.parseOBJ(String(rd.result)); if (surfUse(m, file.name)) { const ns = SURFACE.structures(m).length; surfNote(`${m.counts.triangles.toLocaleString()} triangles, read as ${m.up.toUpperCase()}-up${ns ? ', ' + ns + ' structure' + (ns > 1 ? 's' : '') + ' on the ground' : ''}. Place the window, set the water level, then run on it.`); } } catch (e) { surfNote('That file could not be read: ' + e.message); } };
             rd.readAsText(file); });
         });
         on('surf-place', 'click', function () { this.blur(); surfPlace(!surfUI.placing); });
