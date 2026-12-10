@@ -190,6 +190,31 @@ module.exports = function ({ app, S, check, ROOT }) {
         "an inflow through part of the edge is carried: the rest of the inlet plane is walled off and the discharge goes through the open part",
         `open ${pm.inflowWidth} m of the edge at ${pm.uIn.toFixed(3)} m/s; walls over y ${yr[0].map(v => v.toFixed(1)).join("..")} and ${yr[1].map(v => v.toFixed(1)).join("..")} m, x ${xr.map(v => v.toFixed(2)).join("..")} m`);
 
+      // openings on other edges (stage 3): open water 3 m deep all over; 90 m3/s in across the west edge, a tributary
+      // of 30 m3/s in through 150 to 200 m of the north edge, out across the east. The north side of the box becomes an
+      // inlet with its own speed, pointing south, and the rest of that side is walled.
+      const flat = []; for (let k = 0; k < nx * ny; k++) flat.push(-3000);
+      const tb = make(flat, { openings: [{ edge: 'W', kind: 'in', q: 90 }, { edge: 'N', kind: 'in', a: 150, b: 200, q: 30 }, { edge: 'E', kind: 'out' }] }), tm = tb.meta.terrain;
+      const Ut = file(tb, "0/U"), bmt = file(tb, "system/blockMeshDict"), blk = (txt, name) => (new RegExp("    " + name + "\\n    \\{\\n([\\s\\S]*?)    \\}\\n").exec(txt) || [])[1] || "";
+      const nSl = [1, 2].map(k => verts(tb, `constant/triSurface/obstacle${k}.stl`)).map(v => [lowest(v.map(q => q[0])), highest(v.map(q => q[0])), lowest(v.map(q => q[1])), highest(v.map(q => q[1]))]);
+      check(tm.edges.W === 1 && tm.edges.N === 1 && tm.edges.E === 2 && tm.edges.S === 0 && near(tm.speeds.W, 90 / 675, 1e-9) && near(tm.speeds.N, 30 / 150, 1e-9)
+            && /fixedValue/.test(blk(Ut, "top")) && /uniform \(0 -0\.2 0\)/.test(blk(Ut, "top")) && /uniform \(0\.1333 0 0\)/.test(blk(Ut, "inlet")) && /zeroGradient/.test(blk(Ut, "outlet")) && /slip/.test(blk(Ut, "bottom"))
+            && /type patch;/.test(blk(bmt, "top")) && /type wall;/.test(blk(bmt, "bottom")) && /zeroGradient/.test(blk(file(tb, "0/p"), "top"))
+            && /top\s+\{ type fixedValue; value uniform 0\.001; \}/.test(file(tb, "0/k")) && /top\s+\{ type calculated/.test(file(tb, "0/nut"))
+            && /for patch in inlet outlet top; do/.test(file(tb, "Allrun")) && tm.closers === 2
+            && near(nSl[0][0], 0, 1e-6) && near(nSl[0][1], 152.5, 1e-6) && nSl[0][3] > 230 && near(nSl[1][0], 202.5, 1e-6) && near(nSl[1][1], 405, 1e-6) && /north edge, patch top: inflow at 0\.200 m\/s/.test(file(tb, "README.md")),
+        "a tributary through another edge is carried: that side of the box is an inlet with its own speed, walled where it is not open",
+        `west ${tm.speeds.W.toFixed(3)} m/s, north ${tm.speeds.N.toFixed(3)} m/s pointing south; north side walled over x ${nSl[0].slice(0, 2).map(v => v.toFixed(1)).join("..")} and ${nSl[1].slice(0, 2).map(v => v.toFixed(1)).join("..")} m; Allrun checks inlet, outlet and top`);
+
+      // the river turned round, and an edge asked to be both
+      const rv = make(flat, { openings: [{ edge: 'E', kind: 'in', q: 90 }, { edge: 'W', kind: 'out' }] }), Ur = file(rv, "0/U"), pr = file(rv, "0/p");
+      let both = null; try { make(flat, { openings: [{ edge: 'W', kind: 'in', a: 0, b: 100 }, { edge: 'W', kind: 'out', a: 150, b: 200 }, { edge: 'E', kind: 'out' }] }); } catch (e) { both = e; }
+      let noOut = null; try { make(flat, { openings: [{ edge: 'W', kind: 'in' }] }); } catch (e) { noOut = e; }
+      check(/uniform \(-0\.1333 0 0\)/.test(blk(Ur, "outlet")) && /zeroGradient/.test(blk(Ur, "inlet")) && /fixedValue/.test(blk(pr, "inlet")) && /zeroGradient/.test(blk(pr, "outlet"))
+            && both && /both an inflow and an outflow/.test(both.message) && noOut && /a way in and a way out/.test(noOut.message),
+        "the river turned round is carried, and an edge that is both a way in and a way out, or a site with no way out, is refused with the reason",
+        `east in at ${rv.meta.terrain.speeds.E.toFixed(3)} m/s; refusals: "${both ? both.message : "none"}"; "${noOut ? noOut.message : "none"}"`);
+
       let threw = null; try { make(grid(() => -3), { level: -4, discharge: 0 }); } catch (e) { threw = e; }
       check(threw && /under the lowest ground/.test(threw.message), "a terrain with its water under the ground is refused", threw ? threw.message : "no error");
     }

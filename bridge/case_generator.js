@@ -772,6 +772,7 @@
 
     // One command that runs the case, and the scene itself so the interface can open it again.
     add('Allrun', allrunSh(dom.zx || 1));
+    if (ter && ter.roles) applyRoles(files, ter.roles);          // openings on other edges than west in, east out
     if (typeof state.sceneText === 'string' && state.sceneText) add('scene.json', state.sceneText);
 
     return {
@@ -1018,6 +1019,34 @@
     throw new Error('no point in the channel is clear of the obstacles, so the mesh has nowhere to start');
   }
 
+  // ── The sides of the box doing other work than usual ──
+  // The files are written for the river: patch inlet (the west side) an inlet, outlet (the east) an outlet, top
+  // and bottom (north and south) slip walls. roles gives each of the four its work on a terrain with other
+  // openings: { kind: 0 closed, 1 inflow, 2 outflow, vec: the inflow's velocity (x, y) }. Their entries in
+  // blockMeshDict, 0/U, p, k, epsilon and nut are rewritten, and Allrun's check for an empty patch looks at
+  // the open ones.
+  function applyRoles(files, roles) {
+    const names = ['inlet', 'outlet', 'top', 'bottom'];
+    const entry = {
+      U: function (r) { return r.kind === 1 ? '        type            fixedValue;\n        value           uniform (' + (+r.vec[0].toFixed(4)) + ' ' + (+r.vec[1].toFixed(4)) + ' 0);\n' : (r.kind === 2 ? '        type            zeroGradient;\n' : '        type            slip;\n'); },
+      p: function (r) { return r.kind === 1 ? '        type            zeroGradient;\n' : (r.kind === 2 ? '        type            fixedValue;\n        value           uniform 0;\n' : '        type            slip;\n'); },
+      k: function (r) { return r.kind === 1 ? '{ type fixedValue; value uniform 0.001; }' : (r.kind === 2 ? '{ type zeroGradient; }' : '{ type kqRWallFunction; value uniform 0.001; }'); },
+      epsilon: function (r) { return r.kind === 1 ? '{ type fixedValue; value uniform 0.0001; }' : (r.kind === 2 ? '{ type zeroGradient; }' : '{ type epsilonWallFunction; value uniform 0.0001; }'); },
+      nut: function (r) { return r.kind ? '{ type calculated; value uniform 0; }' : '{ type nutkWallFunction; value uniform 0; }'; },
+    };
+    for (const f of files) {
+      const field = f.path.indexOf('0/') === 0 ? f.path.slice(2) : null;
+      for (const n of names) {
+        const r = roles[n];
+        if (field === 'U' || field === 'p') f.content = f.content.replace(new RegExp('(    ' + n + '\\n    \\{\\n)[\\s\\S]*?(    \\}\\n)'), function (m, a, b) { return a + entry[field](r) + b; });
+        else if (field && entry[field]) f.content = f.content.replace(new RegExp('(    ' + n + '\\s+)\\{[^\\n]*\\}'), function (m, a) { return a + entry[field](r); });
+        else if (f.path === 'system/blockMeshDict') f.content = f.content.replace(new RegExp('(    ' + n + '\\n    \\{\\n        type )\\w+;'), function (m, a) { return a + (r.kind ? 'patch' : 'wall') + ';'; });
+      }
+      if (f.path === 'Allrun') f.content = f.content.replace('for patch in inlet outlet; do', 'for patch in ' + names.filter(function (n) { return roles[n].kind; }).join(' ') + '; do')
+        .replace('the mesh has no $patch: an obstacle closes the channel off', 'the mesh has no $patch (one of the open sides): land or an obstacle closes it off');
+    }
+  }
+
   // ── A terrain: the site at its real size ──
   // state.terrain is what the river saves with the scene: { z (millimetres at the nx x ny flow cells, row 0
   // the window's north edge, null where the model has no ground), nx, ny, cell (m), level, levelUp,
@@ -1095,14 +1124,49 @@
       }
       bed.push(row);
     }
-    // an inflow through part of the edge: wall slabs close the rest of the inlet plane (two background cells
-    // thick, one each side of it), as objects that stand through the lid
-    const closers = [], seg = Array.isArray(T.inflow) ? [Math.max(0, +T.inflow[0]), Math.min(ny * T.cell, +T.inflow[1])] : null;
-    if (seg) {
-      const thickPx = 2 * (cw * s / NX_BG) / s, yOf = function (mAlong) { return (1 + mAlong / T.cell) * cellPy; };
-      const slab = function (y0, y1) { if (y1 - y0 > 0.5) closers.push({ type: 'rect', x: 0, y: (y0 + y1) / 2, w: thickPx, h: y1 - y0, size: 0, rotation: 0, top: null, points: [], closer: true }); };
-      slab(0, yOf(seg[0])); slab(yOf(seg[1]), ch);
+    // The openings (the river's terrain.openings: { edge, a, b, kind, q }, metres along an edge from its north end
+    // on W and E and from its west end on N and S; with none, in across the west edge, through T.inflow if that is
+    // set, and out across the east). In the case each edge of the box is one patch (inlet the west, outlet the
+    // east, top the north, bottom the south), so an edge is an inlet, an outlet or a wall as a whole, and the
+    // parts of an open edge that are not open are closed with wall slabs across its plane, two background cells
+    // thick. An edge cannot be both an inlet and an outlet.
+    const ops = Array.isArray(T.openings) && T.openings.length ? T.openings
+      : [{ edge: 'W', kind: 'in', a: Array.isArray(T.inflow) ? +T.inflow[0] : null, b: Array.isArray(T.inflow) ? +T.inflow[1] : null, q: 0 }, { edge: 'E', kind: 'out', a: null, b: null, q: 0 }];
+    const EDGE = { W: { patch: 'inlet', n: ny, vec: [1, 0] }, E: { patch: 'outlet', n: ny, vec: [-1, 0] }, N: { patch: 'top', n: nx, vec: [0, -1] }, S: { patch: 'bottom', n: nx, vec: [0, 1] } };
+    const closers = [], edges = {}, thickPx = 2 * (cw * s / NX_BG) / s;
+    const depthAt = function (e, k) { const v = e === 'W' ? at(0, k) : e === 'E' ? at(nx - 1, k) : e === 'N' ? at(k, 0) : at(k, ny - 1); return v == null ? 0 : level - v; };
+    for (const e of ['W', 'E', 'N', 'S']) {
+      const mine = ops.filter(function (o) { return o.edge === e; }), len = EDGE[e].n * T.cell;
+      const role = { kind: 0, area: 0, width: 0, q: 0, hasQ: mine.length > 0, carry: 0, spans: [] };
+      if (mine.some(function (o) { return o.kind === 'out'; }) && mine.some(function (o) { return o.kind !== 'out'; }))
+        throw new Error('one edge of the site has both an inflow and an outflow: the OpenFOAM case can make an edge one or the other');
+      if (mine.length) {
+        role.kind = mine[0].kind === 'out' ? 2 : 1;
+        for (const o of mine) {
+          const a0 = o.a == null ? 0 : Math.max(0, Math.min(+o.a, o.b == null ? len : +o.b)), b0 = o.b == null ? len : Math.min(len, Math.max(o.a == null ? 0 : +o.a, +o.b));
+          role.spans.push([a0, b0]); role.q += +o.q > 0 ? +o.q : 0; if (!(+o.q > 0)) role.hasQ = false;
+        }
+        role.spans.sort(function (p, q) { return p[0] - q[0]; });
+        for (let k = 0; k < EDGE[e].n; k++) {
+          const m = (k + 0.5) * T.cell; if (!role.spans.some(function (sp) { return m >= sp[0] && m <= sp[1]; })) continue;
+          const h = depthAt(e, k); if (h >= thin) { role.area += h * T.cell; role.width += T.cell; role.carry += Math.pow(h, 5 / 3) * T.cell; }
+        }
+        // the closed parts of this edge, as slabs
+        const pxOf = function (m) { return (1 + m / T.cell) * (e === 'W' || e === 'E' ? cellPy : cellPx); }, end = (e === 'W' || e === 'E') ? ch : cw;
+        let from = 0;
+        const slab = function (p0, p1) {
+          if (p1 - p0 <= 0.5) return;
+          if (e === 'W' || e === 'E') closers.push({ type: 'rect', x: e === 'W' ? 0 : cw, y: (p0 + p1) / 2, w: thickPx, h: p1 - p0, size: 0, rotation: 0, top: null, points: [], closer: true });
+          else closers.push({ type: 'rect', x: (p0 + p1) / 2, y: e === 'N' ? 0 : ch, w: p1 - p0, h: thickPx, size: 0, rotation: 0, top: null, points: [], closer: true });
+        };
+        for (const sp of role.spans) { if (sp[0] > 0) slab(from, pxOf(sp[0])); from = Math.max(from, sp[1] >= len ? end : pxOf(sp[1])); }
+        slab(from, end);
+      }
+      edges[e] = role;
     }
+    const inE = ['W', 'E', 'N', 'S'].filter(function (e) { return edges[e].kind === 1; }), outE = ['W', 'E', 'N', 'S'].filter(function (e) { return edges[e].kind === 2; });
+    if (!inE.length || !outE.length) throw new Error('the site needs a way in and a way out for the water');
+    const seg = edges.W.kind === 1 && ops.filter(function (o) { return o.edge === 'W'; }).some(function (o) { return o.a != null || o.b != null; }) ? edges.W.spans[0] : null;
     // the seed: the deepest water clear of the objects by two background cells
     const m = 2 * (dom.w / dom.nx) / s, wet = [];
     for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const v = at(i, j); if (v != null && level - v > 0.2) wet.push([level - v, (i + 1.5) * cellPx, (j + 1.5) * cellPy]); }
@@ -1110,15 +1174,17 @@
     let loc = null;
     for (const w of wet) if (!obstacles.concat(closers).some(function (ob) { return nearObstacle(ob, w[1], w[2], m); })) { const p = dom.toDomain(w[1], w[2]); loc = [p[0], p[1], zx * (d - 0.5 * w[0])]; break; }
     if (!loc) throw new Error('no water on the terrain is clear of the objects, so the mesh has nowhere to start');
-    // the inlet: the wet cells of the first column
+    // the inflows' speeds: each edge's own discharge over its wet section where every inflow has one; else the
+    // total shared by what each section carries (depth^(5/3)); with no discharge at all, the page's inflow speed
+    const allQ = inE.every(function (e) { return edges[e].hasQ; }), qTot = allQ ? inE.reduce(function (p, e) { return p + edges[e].q; }, 0) : (+T.discharge > 0 ? +T.discharge : 0);
+    const carryTot = inE.reduce(function (p, e) { return p + edges[e].carry; }, 0);
     let area = 0, width = 0;
-    for (let j = 0; j < ny; j++) {
-      if (seg && !((j + 0.5) * T.cell >= seg[0] && (j + 0.5) * T.cell <= seg[1])) continue;      // outside the open part of the edge
-      const v = at(0, j); if (v != null && level - v >= thin) { area += (level - v) * T.cell; width += T.cell; }
+    for (const e of inE) {
+      const r = edges[e]; area += r.area; width += r.width;
+      r.qUsed = allQ ? r.q : (qTot > 0 && carryTot > 0 ? qTot * r.carry / carryTot : 0);
+      r.speed = r.area > 0 ? (qTot > 0 ? r.qUsed / r.area : (state.inflow != null ? +state.inflow : 2.5)) : 0;
     }
-    // (the page's own inflow section counts its thin water too; the case's inlet is the water it keeps)
-    const q = +T.discharge > 0 ? +T.discharge : 0;
-    const uIn = q > 0 && area > 0 ? q / area : (state.inflow != null ? +state.inflow : 2.5);
+    const q = qTot, main = inE.slice().sort(function (p, r) { return edges[r].area - edges[p].area; })[0], uIn = edges[main].speed;
     const part = !!seg;
     let readme = '\n## An imported surface\n\n';
     readme += 'This case is the site at its real size: ' + dom.w.toFixed(1) + ' m by ' + dom.h.toFixed(1) + ' m, the water surface (a rigid lid, the top of\n';
@@ -1126,11 +1192,24 @@
     readme += 'bed.stl is the terrain; ground above the water stands above the lid and is left out of the mesh, and so is\n';
     readme += 'water less than ' + thin.toFixed(2) + ' m deep (two layers of the mesh), which cannot be meshed well and carries little flow.\n';
     if (zx > 1) readme += 'The mesh is made stretched ' + zx + ' times upward, so its cells are not flat plates, and Allrun squashes it back\n(transformPoints) before the run: the STL files in constant/triSurface are in stretched z.\n';
-    readme += 'The inlet runs at ' + uIn.toFixed(3) + ' m/s' + (q > 0 ? ' (' + q + ' m3/s through ' + area.toFixed(1) + ' m2 of wet inflow edge, ' + width.toFixed(0) + ' m wide).' : ' (the page\'s inflow speed; no discharge was set).') + '\n';
+    const NAMES = { W: 'west', E: 'east', N: 'north', S: 'south' };
+    if (inE.length === 1 && inE[0] === 'W' && outE.length === 1 && outE[0] === 'E')
+      readme += 'The inlet runs at ' + uIn.toFixed(3) + ' m/s' + (q > 0 ? ' (' + q + ' m3/s through ' + area.toFixed(1) + ' m2 of wet inflow edge, ' + width.toFixed(0) + ' m wide).' : ' (the page\'s inflow speed; no discharge was set).') + '\n';
+    else {
+      readme += 'Water comes in and goes out through these edges of the box (the patch names are the box\'s own, whatever they do here):\n';
+      for (const e of ['W', 'E', 'N', 'S']) {
+        const r = edges[e];
+        readme += '    ' + NAMES[e] + ' edge, patch ' + EDGE[e].patch + ': ' + (r.kind === 1 ? 'inflow at ' + r.speed.toFixed(3) + ' m/s' + (qTot > 0 ? ' (' + r.qUsed.toFixed(1) + ' m3/s through ' + r.area.toFixed(1) + ' m2)' : '') : r.kind === 2 ? 'outflow' : 'closed') + '\n';
+      }
+    }
     if (sloped) readme += 'The water surface slopes, from ' + up.toFixed(3) + ' m at the inflow edge to ' + level.toFixed(3) + ' m at the outflow. A box has a level lid, so the case is\ndrawn in depth under that surface: every height is taken down by what the surface stands above ' + level.toFixed(3) + ' m there. The depths are the\nsite\'s own; the ground is tilted by the surface\'s slope (' + (1000 * (up - level) / (nx * T.cell)).toFixed(2) + ' mm in a metre).\n';
-    if (part) readme += 'The river comes in through part of the inflow edge, ' + seg.map(function (v) { return v.toFixed(0); }).join(' to ') + ' m along it. The rest of that edge is closed by wall\nslabs (the last ' + closers.length + ' obstacle STL file(s)).\n';
-    return { dom: dom, bed: bed, loc: loc, uIn: uIn, readme: readme, closers: closers,
-             meta: { level: level, floor: floor, depth: d, zx: zx, thin: thin, uIn: uIn, discharge: q, inflowArea: area, inflowWidth: width, sloped: sloped, partInflow: part, closers: closers.length, cell: T.cell } };
+    if (closers.length) readme += 'Where only part of an edge is open, the rest of it is closed by wall slabs (the last ' + closers.length + ' obstacle STL file(s))' + (part ? ': the west edge is open from ' + seg.map(function (v) { return v.toFixed(0); }).join(' to ') + ' m along it' : '') + '.\n';
+    const roles = {}; let plain = true;
+    for (const e of ['W', 'E', 'N', 'S']) { const r = edges[e]; roles[EDGE[e].patch] = { kind: r.kind, vec: [EDGE[e].vec[0] * r.speed, EDGE[e].vec[1] * r.speed] }; }
+    if (roles.inlet.kind !== 1 || roles.outlet.kind !== 2 || roles.top.kind !== 0 || roles.bottom.kind !== 0) plain = false;
+    return { dom: dom, bed: bed, loc: loc, uIn: uIn, readme: readme, closers: closers, roles: plain ? null : roles,
+             meta: { level: level, floor: floor, depth: d, zx: zx, thin: thin, uIn: uIn, discharge: q, inflowArea: area, inflowWidth: width, sloped: sloped, partInflow: part, closers: closers.length, cell: T.cell,
+                     edges: { W: edges.W.kind, E: edges.E.kind, N: edges.N.kind, S: edges.S.kind }, speeds: { W: edges.W.speed || 0, E: edges.E.speed || 0, N: edges.N.speed || 0, S: edges.S.speed || 0 } } };
   }
 
   // ── Bed heightfield → triangulated STL surface (for snappyHexMesh snapping) ──

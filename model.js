@@ -1104,7 +1104,8 @@ function respawnParticle() {
 // terrain is for later). The scene keeps the terrain itself (the heights at the flow cells, to the
 // millimetre), not the mesh: a saved scene opens without the file, but its window cannot be moved.
 const surfUI = { mesh: null, name: '', win: null, placing: false, wasPaused: true, grab: null,
-                 ov: null, ovCanvas: null, ovLevel: NaN, fine: null, bedCanvas: null, bedSig: '', level: 0, levelUp: null, discharge: 0, inflow: null, manning: TERRAIN_MANNING, frame: 0 };
+                 ov: null, ovCanvas: null, ovLevel: NaN, fine: null, bedCanvas: null, bedSig: '', level: 0, levelUp: null, discharge: 0, inflow: null, manning: TERRAIN_MANNING, frame: 0,
+                 openings: null, byHand: false };     // openings: null for the river's own (in at the left edge, out at the right); byHand once the list has been edited
 const SURF_FINE = 3;                      // the display grid, and the cell average, sample each flow cell 3 x 3
 
 function surfNote(text) { const el = document.getElementById('surf-note'); if (el) el.textContent = text; }
@@ -1128,6 +1129,7 @@ function surfUse(mesh, name) {
   // a first water level: the median height, to be set by the user
   const hs = Array.from(surfUI.ov.z).filter(v => v === v).sort((p, q) => p - q);
   surfUI.level = hs.length ? Math.round(hs[hs.length >> 1] * 100) / 100 : 0; surfUI.levelUp = null; surfUI.inflow = null;
+  surfUI.openings = null; surfUI.byHand = false; surfMarked();
   surfUI.ovLevel = NaN; surfUI.fresh = true;       // a new site: the objects of the scene before it are cleared when it is first run
   surfPlace(true); surfSyncControls();
   return true;
@@ -1174,15 +1176,23 @@ function surfDrawPlacing() {
   const nw = C(k.nw), ne = C(k.ne), se = C(k.se), sw = C(k.sw), tn = C(k.turn), ot = C(k.out), inn = C(k.inn);
   g.lineJoin = 'round'; g.lineWidth = 1.5; g.strokeStyle = 'rgba(255,255,255,0.9)'; g.fillStyle = 'rgba(255,255,255,0.06)';
   g.beginPath(); g.moveTo(nw[0], nw[1]); g.lineTo(ne[0], ne[1]); g.lineTo(se[0], se[1]); g.lineTo(sw[0], sw[1]); g.closePath(); g.fill(); g.stroke();
-  // the inflow edge, and the part of it the river comes through
-  g.lineWidth = 4; g.strokeStyle = 'rgba(120,220,255,0.95)';
-  const cell = U.win.length / NX, edge = U.win.width, a = U.inflow ? U.inflow[0] / edge : 0, b = U.inflow ? U.inflow[1] / edge : 1, mix = (t) => [nw[0] + (sw[0] - nw[0]) * t, nw[1] + (sw[1] - nw[1]) * t];
-  const ea = mix(Math.max(0, Math.min(1, a))), eb = mix(Math.max(0, Math.min(1, b)));
-  g.beginPath(); g.moveTo(ea[0], ea[1]); g.lineTo(eb[0], eb[1]); g.stroke();
-  // the way the river runs
-  const mid = [(ea[0] + eb[0]) / 2, (ea[1] + eb[1]) / 2], dx = ot[0] - inn[0], dy = ot[1] - inn[1], dl = Math.hypot(dx, dy) || 1, ux = dx / dl, uy = dy / dl, al = Math.min(60, dl * 0.25);
-  g.lineWidth = 2; g.beginPath(); g.moveTo(mid[0], mid[1]); g.lineTo(mid[0] + ux * al, mid[1] + uy * al); g.stroke();
-  g.fillStyle = 'rgba(120,220,255,0.95)'; g.beginPath(); g.moveTo(mid[0] + ux * (al + 9), mid[1] + uy * (al + 9)); g.lineTo(mid[0] + ux * al - uy * 6, mid[1] + uy * al + ux * 6); g.lineTo(mid[0] + ux * al + uy * 6, mid[1] + uy * al - ux * 6); g.fill();
+  // the openings: an inflow bright blue with an arrow in, an outflow amber with an arrow out
+  const cell = U.win.length / NX, lerp = (p, q, t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+  const ends = { W: [nw, sw, U.win.width], E: [ne, se, U.win.width], N: [nw, ne, U.win.length], S: [sw, se, U.win.length] };
+  const ctr = [(nw[0] + se[0]) / 2, (nw[1] + se[1]) / 2];
+  for (const o of surfOpeningList()) {
+    const [p0, p1, len] = ends[o.edge], a = o.a == null ? 0 : Math.max(0, Math.min(1, Math.min(o.a, o.b == null ? len : o.b) / len)), b = o.b == null ? 1 : Math.max(0, Math.min(1, Math.max(o.a == null ? 0 : o.a, o.b) / len));
+    if (b <= a) continue;
+    const ea = lerp(p0, p1, a), eb = lerp(p0, p1, b), mid = lerp(ea, eb, 0.5), col = o.kind === 'out' ? 'rgba(255,190,90,0.95)' : 'rgba(120,220,255,0.95)';
+    g.lineWidth = 4; g.strokeStyle = col; g.beginPath(); g.moveTo(ea[0], ea[1]); g.lineTo(eb[0], eb[1]); g.stroke();
+    // the arrow: across the edge, toward the middle of the window for an inflow, away from it for an outflow
+    let nx2 = -(eb[1] - ea[1]), ny2 = eb[0] - ea[0]; const nl = Math.hypot(nx2, ny2) || 1; nx2 /= nl; ny2 /= nl;
+    if ((ctr[0] - mid[0]) * nx2 + (ctr[1] - mid[1]) * ny2 < 0) { nx2 = -nx2; ny2 = -ny2; }
+    const al = 26, t0 = o.kind === 'out' ? lerp(mid, [mid[0] + nx2, mid[1] + ny2], -6) : lerp(mid, [mid[0] + nx2, mid[1] + ny2], 6), dir = o.kind === 'out' ? -1 : 1;
+    const t1 = [t0[0] + dir * nx2 * al, t0[1] + dir * ny2 * al];
+    g.lineWidth = 2; g.beginPath(); g.moveTo(t0[0], t0[1]); g.lineTo(t1[0], t1[1]); g.stroke();
+    g.fillStyle = col; g.beginPath(); g.moveTo(t1[0] + dir * nx2 * 8, t1[1] + dir * ny2 * 8); g.lineTo(t1[0] - ny2 * 5, t1[1] + nx2 * 5); g.lineTo(t1[0] + ny2 * 5, t1[1] - nx2 * 5); g.fill();
+  }
   // handles: the turn handle on a stalk, the corners
   g.strokeStyle = 'rgba(255,255,255,0.7)'; g.lineWidth = 1; g.beginPath(); g.moveTo(ot[0], ot[1]); g.lineTo(tn[0], tn[1]); g.stroke();
   g.fillStyle = 'rgb(255,190,90)'; g.beginPath(); g.arc(tn[0], tn[1], 7, 0, 2 * Math.PI); g.fill();
@@ -1190,7 +1200,23 @@ function surfDrawPlacing() {
   g.font = "12px 'Courier New', monospace"; g.fillStyle = 'rgba(255,255,255,0.9)'; g.textBaseline = 'top';
   g.fillText(`${U.name}  ·  site ${U.win.length.toFixed(0)} x ${U.win.width.toFixed(0)} m  ·  cells ${cell.toFixed(2)} m  ·  water level ${U.level.toFixed(3)} m`, 14, 12);
   g.fillStyle = 'rgba(255,255,255,0.6)';
-  g.fillText('drag inside the window to move it, the round handle to turn it, a corner to resize; the bright edge is where the river comes in', 14, 30);
+  g.fillText('drag inside the window to move it, the round handle to turn it, a corner to resize; water comes in at the blue edges and leaves at the amber', 14, 30);
+  g.restore();
+}
+// On the running site: a thin line along the canvas's edge at every open face, blue where water comes in, amber where it leaves.
+function surfDrawOpenings() {
+  const M = mac; if (!M || !M.built || !M.bIn) return;
+  const g = drawingContext, W = NX + 2;
+  g.save(); g.lineWidth = 3;
+  for (const [list, col] of [[M.bIn, 'rgba(120,220,255,0.9)'], [M.bOut, 'rgba(255,190,90,0.9)']]) {
+    g.strokeStyle = col; g.beginPath();
+    for (const f of list) {
+      const c = f[3], i = c % W, j = (c - i) / W;
+      if (f[1]) { const x = (f[2] > 0 ? i : i + 1) * cellW; g.moveTo(x, j * cellH); g.lineTo(x, (j + 1) * cellH); }
+      else { const y = (f[2] > 0 ? j : j + 1) * cellH; g.moveTo(i * cellW, y); g.lineTo((i + 1) * cellW, y); }
+    }
+    g.stroke();
+  }
   g.restore();
 }
 function surfPointer(phase, X, Y) {
@@ -1210,10 +1236,53 @@ function surfPointer(phase, X, Y) {
   if (U.grab.kind === 'move') { w.cx = mx - U.grab.dx; w.cy = my - U.grab.dy; }
   else if (U.grab.kind === 'turn') w.rotation = Math.atan2(my - w.cy, mx - w.cx);
   else { const r = Math.hypot(mx - w.cx, my - w.cy), diag = Math.hypot(1, 9 / 16) / 2; surfSetLength(Math.max(8, r / diag)); }
-  surfSyncControls();
+  surfMarked(); surfSyncControls();
   return true;
 }
-function surfSetLength(L) { const w = surfUI.win; if (!w || !(L > 0)) return; const f = L / w.length; w.length = L; w.width = L * 9 / 16; if (surfUI.inflow) surfUI.inflow = surfUI.inflow.map(q => q * f); }
+// The openings: where water comes in and goes out. The model's own markers (layers named inflow or outflow,
+// read by SURFACE.openings) set them and follow the window as it is moved, until the list is edited by
+// hand. With an inflow marked and no outflow, the right edge is the way out; with an outflow marked and no
+// inflow, the left edge is the way in.
+function surfMarked() {
+  const U = surfUI;
+  if (!U.mesh || !U.win || U.byHand || typeof SURFACE === 'undefined' || !SURFACE.openings) return;
+  const list = SURFACE.openings(U.mesh, U.win).map(o => ({ edge: o.edge, a: o.a, b: o.b, kind: o.kind, q: o.q }));
+  if (!list.length) { U.openings = null; return; }
+  if (!list.some(o => o.kind === 'out')) list.push({ edge: 'E', a: null, b: null, kind: 'out', q: 0 });
+  if (!list.some(o => o.kind === 'in')) list.unshift({ edge: 'W', a: null, b: null, kind: 'in', q: 0 });
+  U.openings = list;
+}
+// the list as it is shown and edited: with none named, the river's own two
+function surfOpeningList() {
+  const U = surfUI;
+  if (U.openings) return U.openings;
+  return [{ edge: 'W', a: U.inflow ? U.inflow[0] : null, b: U.inflow ? U.inflow[1] : null, kind: 'in', q: 0 }, { edge: 'E', a: null, b: null, kind: 'out', q: 0 }];
+}
+const SURF_EDGES = { W: 'left', N: 'top', E: 'right', S: 'bottom' };
+function surfRenderOpenings() {
+  const box = document.getElementById('surf-openings'); if (!box) return;
+  const ni = 'style="flex:1;min-width:0;width:2.6em;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px \'Courier New\',monospace;padding:2px 3px"';
+  const sel = 'style="background:#12121c;border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px \'Courier New\',monospace;padding:1px"';
+  const num = (v) => (v == null ? '' : String(Math.round(v * 10) / 10));
+  box.innerHTML = surfOpeningList().map((o, k) =>
+    `<div class="ctrl-row" data-k="${k}"><select data-f="kind" ${sel}><option value="in"${o.kind !== 'out' ? ' selected' : ''}>in</option><option value="out"${o.kind === 'out' ? ' selected' : ''}>out</option></select>` +
+    `<select data-f="edge" ${sel}>${Object.keys(SURF_EDGES).map(e => `<option value="${e}"${o.edge === e ? ' selected' : ''}>${SURF_EDGES[e]}</option>`).join('')}</select>` +
+    `<input type="number" data-f="a" min="0" step="1" placeholder="from" value="${num(o.a)}" ${ni}><input type="number" data-f="b" min="0" step="1" placeholder="to" value="${num(o.b)}" ${ni}>` +
+    (o.kind !== 'out' ? `<input type="number" data-f="q" min="0" step="1" placeholder="m³/s" value="${o.q ? num(o.q) : ''}" ${ni}>` : `<span style="flex:1;min-width:0;width:2.6em"></span>`) +
+    `<button class="reset-btn" data-f="del" title="remove this opening">×</button></div>`).join('');
+}
+// an edit in the list: the openings are now the user's own
+function surfEditOpening(k, field, value) {
+  const U = surfUI, list = surfOpeningList().map(o => Object.assign({}, o));
+  if (field === 'add') list.push({ edge: 'N', a: null, b: null, kind: 'in', q: 0 });
+  else if (field === 'del') list.splice(k, 1);
+  else if (field === 'kind' || field === 'edge') list[k][field] = value;
+  else { const v = parseFloat(value); list[k][field] = isFinite(v) ? Math.max(0, v) : (field === 'q' ? 0 : null); }
+  U.openings = list; U.byHand = true; U.inflow = null;
+  surfRenderOpenings(); surfRefresh();
+}
+function surfSetLength(L) { const w = surfUI.win; if (!w || !(L > 0)) return; const f = L / w.length; w.length = L; w.width = L * 9 / 16; if (surfUI.inflow) surfUI.inflow = surfUI.inflow.map(q => q * f);
+  if (surfUI.openings && surfUI.byHand) for (const o of surfUI.openings) { if (o.a != null) o.a *= f; if (o.b != null) o.b *= f; } }
 // The terrain from the ground inside the window: each flow cell the mean of its 3 x 3 samples (a creek
 // narrower than a cell then reads as shallower ground rather than as scattered cells or nothing), dry
 // where most of them have no ground. The fine grid is kept for drawing.
@@ -1229,6 +1298,7 @@ function surfCellGrid(fine) {
 function surfApply() {
   const U = surfUI;
   if (!U.mesh || !U.win) return false;
+  surfMarked();
   U.fine = SURFACE.heightGrid(U.mesh, U.win, NX * SURF_FINE, NY * SURF_FINE);
   if (U.fresh) { obstacles = []; selectedIdx = -1; U.fresh = false; }     // moving the window later keeps what was placed on the site
   surfStart(surfCellGrid(U.fine), U.win.length / NX);
@@ -1238,7 +1308,7 @@ function surfApply() {
 // A terrain goes under the river: the bed drawing becomes the terrain's, the bed editor closes, the run starts again.
 function surfStart(z, cell) {
   const U = surfUI;
-  setTerrain({ z, cell, level: U.level, levelUp: U.levelUp, discharge: U.discharge, inflow: U.inflow, manning: U.manning });
+  setTerrain({ z, cell, level: U.level, levelUp: U.levelUp, discharge: U.discharge, inflow: U.inflow, manning: U.manning, openings: U.openings });
   model.renderBed = surfRenderBed; model.shownBedZ = terrainShownZ; U.bedSig = '';
   model.bedTotal = (z, x, y) => depoZ(x, y);       // the drawn bed is not on the site: the grains feel the deposit only
   // the site has a true shape: the canvas takes the grid's proportions, so its cells are square on the screen
@@ -1254,7 +1324,7 @@ function surfStart(z, cell) {
 function surfRemove() {
   const U = surfUI;
   surfPlace(false);
-  U.mesh = null; U.win = null; U.fine = null; U.ov = null;
+  U.mesh = null; U.win = null; U.fine = null; U.ov = null; U.openings = null; U.byHand = false; U.inflow = null;
   if (terrain) {
     setTerrain(null); delete model.renderBed; delete model.shownBedZ; delete model.bedTotal;
     delete model.canvasAspect; if (typeof windowResized === 'function') windowResized();
@@ -1269,7 +1339,7 @@ function surfRefresh() {
   const U = surfUI;
   if (!terrain) return;
   terrain.level = U.level; terrain.levelUp = U.levelUp == null ? U.level : U.levelUp; terrain.discharge = U.discharge || 0; terrain.manning = U.manning;
-  setTerrainInflow(U.inflow);
+  setTerrainInflow(U.inflow); setTerrainOpenings(U.openings);
   depthDirty = true; solidMaskDirty = true; buildSolidMask(); if (mac) mac.built = false; U.bedSig = '';
   updateBedBuffer();
 }
@@ -1313,7 +1383,7 @@ function surfSyncControls() {
   const len = U.win ? U.win.length : (terrain ? terrain.cell * NX : 0);
   const mm = (v) => String(Math.round(v * 1000) / 1000);          // to the millimetre, so a level read back from the box is the level that was set
   set('surf-length', len ? len.toFixed(1) : ''); set('surf-level', mm(U.level)); set('surf-level-up', U.levelUp == null ? '' : mm(U.levelUp));
-  set('surf-q', U.discharge ? String(U.discharge) : ''); set('surf-n', String(U.manning)); set('surf-in-a', U.inflow ? U.inflow[0].toFixed(1) : ''); set('surf-in-b', U.inflow ? U.inflow[1].toFixed(1) : '');
+  set('surf-q', U.discharge ? String(U.discharge) : ''); set('surf-n', String(U.manning)); surfRenderOpenings();
   const ln = document.getElementById('surf-length'); if (ln) ln.disabled = !U.mesh;
 }
 function surfHud() {
@@ -1321,14 +1391,14 @@ function surfHud() {
   if (terrain && typeof bedMode !== 'undefined' && bedMode) toggleBedMode();      // M opens the bed editor: not on a terrain
   if (!terrain || U.placing || (U.frame++ % 20)) return;
   const st = terrainStats(); if (!st) return;
-  const sp = terrain.discharge > 0 ? `${st.discharge.toFixed(0)} m3/s in through ${st.inflowWidth.toFixed(0)} m at ${st.inflowSpeed.toFixed(2)} m/s; mean ${st.meanSpeed.toFixed(2)}, fastest ${st.maxSpeed.toFixed(2)} m/s` : `inflow ${st.inflowWidth.toFixed(0)} m wide; set a discharge to read speeds in m/s`;
+  const sp = terrainDischarge() > 0 ? `${st.discharge.toFixed(0)} m3/s in through ${st.inflowWidth.toFixed(0)} m at ${st.inflowSpeed.toFixed(2)} m/s; mean ${st.meanSpeed.toFixed(2)}, fastest ${st.maxSpeed.toFixed(2)} m/s` : `inflow ${st.inflowWidth.toFixed(0)} m wide; set a discharge to read speeds in m/s`;
   surfNote(`cells ${terrain.cell.toFixed(2)} m · ${(100 * st.wetShare).toFixed(0)}% under water, deepest ${st.deepest.toFixed(2)} m · ${sp}`);
 }
 // the scene keeps the terrain (heights in millimetres, null where there is no ground)
 function surfState() {
   if (!terrain) return null;
   const U = surfUI;
-  return { name: U.name, cell: terrain.cell, level: U.level, levelUp: U.levelUp, discharge: U.discharge, inflow: U.inflow, manning: U.manning,
+  return { name: U.name, cell: terrain.cell, level: U.level, levelUp: U.levelUp, discharge: U.discharge, inflow: U.inflow, manning: U.manning, openings: U.openings,
            nx: NX, ny: NY, z: Array.from(terrain.z, v => (v === v ? Math.round(v * 1000) : null)) };
 }
 function surfRestore(t) {
@@ -1338,6 +1408,8 @@ function surfRestore(t) {
   U.name = t.name || 'surface'; U.level = +t.level || 0; U.levelUp = t.levelUp == null ? null : +t.levelUp; U.discharge = +t.discharge || 0;
   U.inflow = Array.isArray(t.inflow) ? [+t.inflow[0], +t.inflow[1]] : null;
   U.manning = t.manning == null ? TERRAIN_MANNING : Math.max(0, +t.manning);
+  U.openings = Array.isArray(t.openings) && t.openings.length ? t.openings.map(o => ({ edge: o.edge, a: o.a == null ? null : +o.a, b: o.b == null ? null : +o.b, kind: o.kind === 'out' ? 'out' : 'in', q: +o.q || 0 })) : null;
+  U.byHand = !!U.openings;
   surfStart(Float32Array.from(t.z, v => (v == null ? NaN : v / 1000)), +t.cell);
   return true;
 }
@@ -1373,7 +1445,7 @@ registerModel({
        <p><b>zone μ</b> and <b>brush r</b> belong to the friction brush, which comes after the toggles. <b>reset</b> puts all of these back.</p>` },
     { id: 'river-surface', after: 'river-physics', target: '#surf-import', title: 'A site of your own', text:
       `<p><b>import surface</b> brings in a site of your own, a surface modeled in Rhino or Blender and saved as an OBJ file in meters. The file is read in your browser and is not uploaded. The whole model appears from above with a window on it. Drag the window onto the stretch you want, turn it with the round handle so the water runs in at the edge drawn bright with an arrow and out at the opposite edge, and set the <b>site length</b> in meters. The grid has the same number of cells whatever the size, so the smaller the site, the finer the detail the river can resolve.</p>
-       <p><b>run on it</b> starts the river on that ground. The <b>water level</b>, in meters on the model's own heights, decides what is wet and what is dry. Set an <b>upstream level</b> higher than the water level and the water surface slopes, for a river that drops along its course. Give it a <b>discharge</b> in cubic meters per second and the line under the settings shows the speeds in meters per second. <b>roughness</b> is how much the bed holds the water back, as Manning's n. A rougher bed slows shallow water more than deep, so more of the river keeps to its channel. The two <b>inflow from, to</b> settings are distances in meters along the inflow edge, and the river comes in only between them.</p>
+       <p><b>run on it</b> starts the river on that ground. The <b>water level</b>, in meters on the model's own heights, decides what is wet and what is dry. Set an <b>upstream level</b> higher than the water level and the water surface slopes, for a river that drops along its course. Give it a <b>discharge</b> in cubic meters per second and the line under the settings shows the speeds in meters per second. <b>roughness</b> is how much the bed holds the water back, as Manning's n. A rougher bed slows shallow water more than deep, so more of the river keeps to its channel. <b>openings</b> lists where water comes in and where it leaves. Each has an edge of the site, a stretch of that edge in meters, and for an inflow its own discharge, so a tributary can join from the side. Layers in your model named inflow or outflow set these for you where they meet the window's edge, and a number at the end of an inflow's name is its discharge.</p>
        <p>The water surface here is a flat or evenly sloping sheet, so it does not pile up behind things the way real water does, and the speeds are an estimate from that simpler surface. The site is saved with the scene in your browser, and <b>export case</b> writes the site at its real size.</p>` },
     { id: 'river-fric', after: 'toggles', target: '#toggle-fric', title: 'Painting roughness', text:
       `<p><b>fric</b> lets you paint rough ground onto the site, like a reed bed, a planted bank or a stretch of riprap. Click it once for <b>fric+</b> and drag on the site to paint roughness on. Click again for <b>fric-</b> to rub it off, and once more to stop painting.</p>
@@ -1400,7 +1472,8 @@ registerModel({
 <div class="ctrl-row"><label>upstream level (m)</label><input type="number" id="surf-level-up" step="0.05" placeholder="same" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div class="ctrl-row"><label>discharge (m³/s)</label><input type="number" id="surf-q" min="0" step="1" placeholder="none" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div class="ctrl-row"><label>roughness (Manning n)</label><input type="number" id="surf-n" min="0" max="0.2" step="0.005" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
-<div class="ctrl-row"><label>inflow from, to (m)</label><input type="number" id="surf-in-a" min="0" step="1" placeholder="whole" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"><input type="number" id="surf-in-b" min="0" step="1" placeholder="edge" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
+<div class="ctrl-row" style="margin-top:3px"><label>openings: in or out, edge, from, to (m), m³/s</label><button class="reset-btn" id="surf-open-add" title="add an opening">+</button></div>
+<div id="surf-openings"></div>
 <div id="surf-note" style="font-size:9px;color:rgba(255,255,255,0.45);line-height:1.5;margin:4px 0 2px"></div>
 </div>
 `,
@@ -1425,8 +1498,9 @@ registerModel({
         on('surf-level-up', 'change', () => { surfUI.levelUp = num('surf-level-up'); surfRefresh(); });
         on('surf-q', 'change', () => { surfUI.discharge = Math.max(0, num('surf-q') || 0); surfRefresh(); });
         on('surf-n', 'change', () => { const v = num('surf-n'); surfUI.manning = v === null ? TERRAIN_MANNING : Math.max(0, Math.min(0.2, v)); surfRefresh(); surfSyncControls(); });
-        const seg = () => { const a = num('surf-in-a'), b = num('surf-in-b'); surfUI.inflow = (a === null && b === null) ? null : [a === null ? 0 : a, b === null ? 1e9 : b]; surfRefresh(); };
-        on('surf-in-a', 'change', seg); on('surf-in-b', 'change', seg);
+        on('surf-open-add', 'click', function () { this.blur(); surfEditOpening(-1, 'add'); });
+        on('surf-openings', 'change', (ev) => { const t = ev.target, row = t && t.closest ? t.closest('[data-k]') : null; if (row && t.dataset && t.dataset.f) surfEditOpening(+row.dataset.k, t.dataset.f, t.value); });
+        on('surf-openings', 'click', (ev) => { const t = ev.target, row = t && t.closest ? t.closest('[data-k]') : null; if (row && t.dataset && t.dataset.f === 'del') surfEditOpening(+row.dataset.k, 'del'); });
       }
       document.getElementById('inflow').addEventListener('input', function(){inflowVel=parseFloat(this.value);document.getElementById('inflow-val').textContent=inflowVel.toFixed(1);});
       document.getElementById('settle-thresh').addEventListener('input', function(){settleThresh=parseFloat(this.value);document.getElementById('settle-thresh-val').textContent=settleThresh.toFixed(2);});
@@ -1530,7 +1604,7 @@ registerModel({
   drawUnderlay() { if (fricBuffer) image(fricBuffer, 0, 0); },
   updateToggles: riverUpdateToggles,
 
-  drawOverlay() { if (surfUI.placing && surfUI.ov) surfDrawPlacing(); },
+  drawOverlay() { if (surfUI.placing && surfUI.ov) surfDrawPlacing(); else if (terrain) surfDrawOpenings(); },
   // On a terrain the 3D view and the elevation readouts show the terrain (surfStart sets this; removed with it).
 
   hud() { surfHud(); },

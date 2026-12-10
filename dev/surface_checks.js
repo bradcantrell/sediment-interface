@@ -113,6 +113,32 @@ console.log('=== imported surfaces ===');
   check(empty.groups.length === 0 && empty.counts.triangles === 0, 'an empty file gives no surface and no error', `${empty.groups.length} groups`);
 }
 
+// 8b. curves, and the openings a model marks (stage 3): a site 400 m by 225 m with an inflow curve along its
+//     west edge from y = 150 to y = 60 (so 75 to 165 m from the north end), a tributary of 30 m3/s marked on
+//     the north edge from x = 150 to x = 200, and an outflow surface standing along the east edge.
+{
+  const ground = gridOBJ(() => 1, 0, 400, 0, 225, 4, 4, { name: 'terrain' });
+  const nv = 25;      // the ground's vertices
+  const curve = (name, pts) => `o ${name}\n` + pts.map(p => `v ${p.join(' ')}`).join('\n') + '\nl ' + pts.map((_, k) => -(pts.length - k)).join(' ');
+  const text = [ground, curve('inflow', [[0.5, 150, 0], [1, 100, 0], [0.5, 60, 0]]), curve('Inflow_trib 30', [[150, 224, 0], [200, 224.5, 0]]),
+    'o outflow_wall\nv 399 40 0\nv 399 190 0\nv 399 190 3\nv 399 40 3\nf -4 -3 -2 -1', curve('notes', [[200, 100, 0], [210, 110, 0]])].join('\n');
+  const m = SURFACE.parseOBJ(text), w = SURFACE.fitWindow(m), g = SURFACE.heightGrid(m, w, NX, NY);
+  const op = SURFACE.openings(m, w), by = (n) => op.find(o => o.name === n) || {};
+  const a = by('inflow'), t = by('Inflow_trib 30'), e = by('outflow_wall');
+  check(m.groups.length === 5 && m.groups.find(q => q.name === 'inflow').pts.length === 9 && Math.abs(w.length - 400) < 1e-9 && g.covered === 1 && g.zMax === 1,
+    'curves are read, and markers for openings are neither ground nor part of the model\'s size', `${m.groups.map(q => `${q.name} ${q.tris.length / 9} faces ${q.pts.length / 3} curve points`).join('; ')}; top of the ground ${g.zMax} m`);
+  check(op.length === 3 && a.edge === 'W' && a.kind === 'in' && Math.abs(a.a - 75) < 1e-6 && Math.abs(a.b - 165) < 1e-6 && a.q === 0
+        && t.edge === 'N' && t.kind === 'in' && Math.abs(t.a - 150) < 1e-6 && Math.abs(t.b - 200) < 1e-6 && t.q === 30
+        && e.edge === 'E' && e.kind === 'out' && Math.abs(e.a - 35) < 1e-6 && Math.abs(e.b - 185) < 1e-6,
+    'a model marks its openings: an inflow curve on the west edge, a tributary with its discharge on the north, an outflow on the east',
+    op.map(o => `${o.name}: ${o.edge} ${o.kind} ${o.a.toFixed(0)} to ${o.b.toFixed(0)} m${o.q ? ', ' + o.q + ' m3/s' : ''}`).join('; '));
+  // the window turned a quarter: the model's west side is now the window's north (rotation -90 degrees points the flow south)
+  const wr = { cx: 200, cy: 112.5, length: 225, width: 400, rotation: -Math.PI / 2 }, opr = SURFACE.openings(m, wr);
+  const ar = opr.find(o => o.name === 'inflow') || {};
+  check(ar.edge === 'S' && Math.abs(ar.a - 75) < 1e-6 && Math.abs(ar.b - 165) < 1e-6 && SURFACE.openings(m, { cx: 200, cy: 112.5, length: 100, width: 56.25, rotation: 0 }).length === 0,
+    'the openings follow the window: turned, the same marker lies on another edge; a window away from the markers has none', `turned a quarter the inflow is on ${ar.edge}, ${ar.a && ar.a.toFixed(0)} to ${ar.b && ar.b.toFixed(0)} m`);
+}
+
 // 9. a large mesh: half a million triangles in a few seconds
 {
   const f = (x, y) => Math.sin(x / 30) + Math.cos(y / 20);

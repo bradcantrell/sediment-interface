@@ -815,6 +815,40 @@ module.exports = function ({ app, S, check }) {
         `removed: terrain ${gone[0]}, ${gone[2]} solid cells; restored: cells ${back.cell} m, level ${back.level} m, ${back.q} m3/s, heights within ${(dz * 1000).toFixed(2)} mm`);
     }
 
+    // 12. openings on the page: a model that marks them (an inflow curve on its west side, a tributary of 30 m3/s on
+    //     its north side, no outflow marked), the list following the window, an edit by hand, the scene
+    {
+      const S2 = require('../surface.js'); globalThis.SURFACE = S2;
+      const L = ['o terrain', 'v 0 0 -2', 'v 400 0 -2', 'v 400 225 -2', 'v 0 225 -2', 'f 1 2 3 4',
+        'o inflow_60', 'v 0.5 200 0', 'v 0.5 25 0', 'l -2 -1', 'o inflow_trib 30', 'v 150 224.5 0', 'v 200 224.5 0', 'l -2 -1'];
+      globalThis.__mesh = S2.parseOBJ(L.join('\n'));
+      app.run("surfUse(globalThis.__mesh, 'marked.obj')");
+      const first = app.run("JSON.stringify(surfUI.openings)");
+      app.run("surfUI.level = 0; surfApply()");
+      for (let q = 0; q < 600; q++) app.run("simTime += DT; model.step()");
+      const st = app.run("terrainStats()"), o1 = JSON.parse(first);
+      // the window moved 10 m east: the tributary's stretch is the same ground, so 10 m less far along the edge
+      app.run("surfPlace(true); surfUI.win = { cx: 210, cy: 112.5, length: 400, width: 225, rotation: 0 }; surfMarked()");
+      const moved = JSON.parse(app.run("JSON.stringify(surfUI.openings)"));
+      // by hand: the tributary's discharge changed, then the window moved again: the list stays the user's
+      app.run("surfEditOpening(1, 'q', '45'); surfUI.win.cx = 230; surfMarked()");
+      const hand = JSON.parse(app.run("JSON.stringify({ o: surfUI.openings, by: surfUI.byHand })"));
+      app.run("surfUI.win = { cx: 200, cy: 112.5, length: 400, width: 225, rotation: 0 }; surfUI.openings = null; surfUI.byHand = false; surfApply()");
+      const saved = JSON.stringify(app.run("captureScene()")); app.run("surfRemove()");
+      globalThis.__sc = JSON.parse(saved); app.run("applySavedScene(globalThis.__sc)");
+      const back = JSON.parse(app.run("JSON.stringify({ o: terrain.openings, by: surfUI.byHand })"));
+      app.run("surfRemove()");
+      const W1 = o1.find(o => o.edge === 'W'), N1 = o1.find(o => o.edge === 'N'), E1 = o1.find(o => o.edge === 'E'), Nm = moved.find(o => o.edge === 'N');
+      check(o1.length === 3 && W1.kind === 'in' && Math.abs(W1.a - 25) < 1e-6 && Math.abs(W1.b - 200) < 1e-6 && W1.q === 60 && N1.q === 30 && Math.abs(N1.a - 150) < 1e-6 && E1.kind === 'out'
+            && Math.abs(st.discharge - 90) < 1e-6 && Math.abs(st.openings[0] - 60) < 0.6 && Math.abs(st.openings[1] - 30) < 0.3,
+        "surface: a model's inflow and outflow layers set the openings, a missing way out is the right edge, and the river runs with their discharges",
+        `${o1.map(o => `${o.kind} ${o.edge} ${o.a == null ? "whole" : o.a.toFixed(0) + ".." + o.b.toFixed(0)}${o.q ? " " + o.q + " m3/s" : ""}`).join("; ")}; running: ${st.openings.map(x => x.toFixed(1)).join(", ")} m3/s`);
+      check(Nm && Math.abs(Nm.a - 140) < 1e-6 && Math.abs(Nm.b - 190) < 1e-6 && moved.find(o => o.edge === 'W') && hand.by === true && hand.o[1].q === 45 && Math.abs(hand.o[1].a - 140) < 1e-6
+            && back.by === true && back.o.length === 3 && back.o[0].q === 60,
+        "surface: the marked openings follow the window until one is edited by hand, and are saved with the scene",
+        `window moved 10 m: tributary ${Nm ? Nm.a.toFixed(0) + ".." + Nm.b.toFixed(0) : "lost"} m along the top; by hand ${hand.o[1].q} m3/s kept after another move; restored ${back.o.length} openings`);
+    }
+
     // the canvas back to the size it had (the mock's window is the canvas, one sidebar wider than the canvas it gives)
     app.run(`resizeCanvas(${W0} + SIDEBAR_W, ${H0}); windowResized()`);
     const sizeBack = app.run("[width, height]");
