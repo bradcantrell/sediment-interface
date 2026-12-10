@@ -148,6 +148,22 @@ console.log('=== imported surfaces ===');
     'the openings follow the window: turned, the same marker lies on another edge; a window away from the markers has none', `turned a quarter the inflow is on ${ar.edge}, ${ar.a && ar.a.toFixed(0)} to ${ar.b && ar.b.toFixed(0)} m`);
 }
 
+// 8c. a section cut (for the flume): across a valley z = 2 + 0.01 x - 3 exp(-((y - 100) / 20)^2), from (50, 0) to (50, 200)
+//     and along a diagonal; off the model's edge the section has no ground
+{
+  const f = (x, y) => 2 + 0.01 * x - 3 * Math.exp(-Math.pow((y - 100) / 20, 2));
+  const m = SURFACE.parseOBJ(gridOBJ(f, 0, 300, 0, 200, 150, 100, { tri: true }) + '\no pier\nv 40 90 0\nv 60 90 0\nv 60 110 0\nv 40 110 0\nv 40 90 9\nv 60 90 9\nv 60 110 9\nv 40 110 9\nf -4 -3 -2 -1');
+  const sec = SURFACE.section(m, [50, 0], [50, 200], 200); let e = 0, lowAt = 0;
+  for (let k = 0; k < 200; k++) { e = Math.max(e, Math.abs(sec.z[k] - f(50, sec.s[k]))); if (sec.z[k] < sec.z[lowAt]) lowAt = k; }
+  const dg = SURFACE.section(m, [0, 0], [300, 200], 100); let e2 = 0;
+  for (let k = 0; k < 100; k++) e2 = Math.max(e2, Math.abs(dg.z[k] - f(dg.s[k] * 300 / dg.length, dg.s[k] * 200 / dg.length)));
+  const off = SURFACE.section(m, [250, 100], [350, 100], 10);
+  check(Math.abs(sec.length - 200) < 1e-9 && e < 0.01 && Math.abs(sec.s[lowAt] - 100) < 1 && Math.abs(dg.length - Math.hypot(300, 200)) < 1e-9 && e2 < 0.01
+        && off.z[0] === off.z[0] && !(off.z[9] === off.z[9]),
+    'a section cut follows the ground along its line, at its real length, the structures left out, and has no ground past the model\'s edge',
+    `across the valley: 200 m, worst ${e.toFixed(4)} m, lowest at ${sec.s[lowAt].toFixed(1)} m (${sec.z[lowAt].toFixed(2)} m, the pier's 9 m not in it); diagonal ${dg.length.toFixed(1)} m, worst ${e2.toFixed(4)} m; past the edge: ${Array.from(off.z).filter(v => v === v).length} of 10 points have ground`);
+}
+
 // 9. a large mesh: half a million triangles in a few seconds
 {
   const f = (x, y) => Math.sin(x / 30) + Math.cos(y / 20);

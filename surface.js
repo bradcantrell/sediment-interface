@@ -207,6 +207,16 @@ const SURFACE = (() => {
     return out;
   }
 
-  return { parseOBJ, fitWindow, heightGrid, openings, openingName, terrainGroups, structures };
+  // A section cut through the ground from a to b ([x, y] in model metres): n heights at even steps along the
+  // line, the first half a step from a. { s: Float64Array (metres from a), z: Float32Array (NaN where the
+  // model has no ground), length }. For the flume, which runs on a section.
+  function section(model, a, b, n = 400, opts = {}) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy);
+    const g = heightGrid(model, { cx: (a[0] + b[0]) / 2, cy: (a[1] + b[1]) / 2, length, width: Math.max(length / n, 1e-6), rotation: Math.atan2(dy, dx) }, n, 1, opts);
+    const s = new Float64Array(n); for (let k = 0; k < n; k++) s[k] = (k + 0.5) * length / n;
+    return { s, z: g.z, length };
+  }
+
+  return { parseOBJ, fitWindow, heightGrid, openings, openingName, terrainGroups, structures, section };
 })();
 if (typeof module !== 'undefined') module.exports = SURFACE;
