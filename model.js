@@ -168,6 +168,7 @@ function setTerrain(t) {
   if (t && (!t.z || t.z.length !== NX * NY)) throw new Error('terrain: z must have NX * NY heights');
   terrain = t ? { z: t.z, cell: t.cell, level: t.level, levelUp: (t.levelUp == null ? t.level : t.levelUp), discharge: t.discharge || 0, dref: 1, openings: null,
                   manning: (t.manning == null ? TERRAIN_MANNING : Math.max(0, +t.manning)),
+                  erosion: !!t.erosion, grain: +t.grain > 0 ? +t.grain : 0.0005, morfac: +t.morfac > 0 ? +t.morfac : 200, dz: t.dz || null, bedDirty: 0,
                   inflow: t.inflow ? [Math.min(t.inflow[0], t.inflow[1]), Math.max(t.inflow[0], t.inflow[1])] : null } : null;
   depthDirty = true; solidMaskDirty = true; objSig = null;
   if (mac) mac.built = false;
@@ -175,8 +176,152 @@ function setTerrain(t) {
 }
 // the ground under flow cell (i, j), metres, with deposit and submerged objects; NaN where there is none
 function terrainGround(i, j) {
-  const z = terrain.z[(i - 1) + NX * (j - 1)];
-  return z;
+  const q = (i - 1) + NX * (j - 1), z = terrain.z[q];
+  return terrain.dz ? z + terrain.dz[q] : z;          // with the bed's own change, where the site erodes
+}
+
+// ── The bed moves (imported surfaces, stage 4, 2026-12-11) ──
+// With terrain.erosion on and a discharge given, the ground itself is carried by the water, at rates that
+// come from the real speeds and depths:
+//   - bed shear from the same Manning roughness, as a Shields number: theta = n^2 U^2 / ((s - 1) d h^(1/3)),
+//     s = 2.65, d the grain size;
+//   - bedload by Meyer-Peter and Mueller, qb = 8 (theta - 0.047)^1.5 sqrt((s - 1) g d^3) m2/s, along the
+//     flow, turned down the bed's slope (qb times BED_SLOPE times the slope: a hole fills from its sides);
+//   - the bed by Exner, (1 - p) dz/dt = -div q, p = 0.4, the fluxes on the faces of the flow cells, each
+//     taken from its upstream cell. What leaves one cell enters the next, so sand is neither made nor lost
+//     inside the site; an inflow brings what its first cell can carry (the bed there holds), an outflow
+//     takes what arrives;
+//   - ground steeper than the angle of repose (32 degrees) slumps to it, cell to cell, a dry bank into
+//     the water beside it, so a channel that deepens widens.
+// One solver step is MAC_ADV cells of travel at speed 1, so in real time MAC_ADV * cell / scale seconds
+// (scale: solver speed to m/s). The bed's time runs faster by terrain.morfac (the bed speed-up: beds move
+// over hours and days), held back in any step that would move a cell more than BED_STEP_MAX.
+// terrain.dz is the change in metres; terrain.z stays the ground as it was imported.
+// Not here: sand in suspension (fine sand in fast water travels further than bedload takes it), grain
+// sorting, ground that cannot erode (a quay wall is eroded like a bank), a supply other than capacity.
+const BED_S = 2.65, BED_POROSITY = 0.4, BED_THETA_C = 0.047, BED_SLOPE = 1.5, BED_REPOSE = Math.tan(32 * Math.PI / 180), BED_STEP_MAX = 0.01;
+// Sand does not settle into water shallower than this. Under a water surface that cannot rise, a cell that
+// fills to the surface goes dry, a dry cell cannot be cut again, and the river is squeezed into what is
+// left: at an inflow the margins silted up one by one and the whole discharge ran through two jets at
+// 22 m/s (2026-12-11). What a cell has no room for stays in the water and goes on downstream.
+const BED_MIN_DEPTH = 0.15;
+let bedStats = { time: 0, factor: 0, eroded: 0, filled: 0, in: 0, out: 0, min: 0, max: 0 };
+function terrainBedReset() {
+  if (!terrain) return;
+  terrain.dz = null; terrain.bedDirty = 0;
+  bedStats = { time: 0, factor: 0, eroded: 0, filled: 0, in: 0, out: 0, min: 0, max: 0 };
+  depthDirty = true; solidMaskDirty = true; if (mac) mac.built = false;
+}
+// bedload a cell can carry, m2/s, for speed U (m/s) in depth h (m)
+function bedloadMPM(U, h, n, d) {
+  const theta = n * n * U * U / ((BED_S - 1) * d * Math.cbrt(Math.max(h, TERRAIN_DRY_M)));
+  return theta > BED_THETA_C ? 8 * Math.pow(theta - BED_THETA_C, 1.5) * Math.sqrt((BED_S - 1) * 9.81 * d * d * d) : 0;
+}
+function terrainBedStep() {
+  const T = terrain, M = mac;
+  if (!T || !T.erosion || !M || !M.built || !(terrainDischarge() > 0)) return;
+  const k = terrainSpeedScale(), W = NX + 2, n = T.manning > 0 ? T.manning : TERRAIN_MANNING, d = T.grain > 0 ? T.grain : 0.0005, cell = T.cell;
+  if (!T.dz) T.dz = new Float32Array(NX * NY);
+  if (!T.qb || T.qb.length !== SIZE) { T.qb = new Float32Array(SIZE); T.fx = new Float32Array(SIZE); T.fy = new Float32Array(SIZE); }
+  const { qb, fx, fy, dz } = T, act = M.active, dr = T.dref;
+  const gz = (c) => { const i = c % W, j = (c - i) / W; return terrainGround(i, j); };
+  // what each flowing cell can carry
+  for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) {
+    const c = IX(i, j);
+    qb[c] = act[c] ? bedloadMPM(k * Math.hypot(u[c], v[c]), depthGrid[c] * dr, n, d) : 0;
+  }
+  // fluxes through the faces, m2/s, positive east and south: the upstream cell's load times the share of its
+  // speed across the face, and the slope term down the bed
+  fx.fill(0); fy.fill(0);
+  for (let j = 1; j <= NY; j++) for (let i = 1; i < NX; i++) {
+    const c = IX(i, j); if (!M.openU[c]) continue;
+    const up = M.uF[c] >= 0 ? c : c + 1, sp = Math.hypot(u[up], v[up]);
+    fx[c] = (sp > 1e-9 ? qb[up] * M.uF[c] / Math.max(sp, Math.abs(M.uF[c])) : 0) - BED_SLOPE * 0.5 * (qb[c] + qb[c + 1]) * (gz(c + 1) - gz(c)) / cell;
+  }
+  for (let j = 1; j < NY; j++) for (let i = 1; i <= NX; i++) {
+    const c = IX(i, j); if (!M.openV[c]) continue;
+    const up = M.vF[c] >= 0 ? c : c + W, sp = Math.hypot(u[up], v[up]);
+    fy[c] = (sp > 1e-9 ? qb[up] * M.vF[c] / Math.max(sp, Math.abs(M.vF[c])) : 0) - BED_SLOPE * 0.5 * (qb[c] + qb[c + W]) * (gz(c + W) - gz(c)) / cell;
+  }
+  // the edges: an inflow brings what its cell carries, an outflow takes it
+  let qIn = 0, qOut = 0;
+  for (const f of M.bIn) { const c = f[3], q = qb[c]; if (f[1]) fx[f[0]] = f[2] * q; else fy[f[0]] = f[2] * q; qIn += q * cell; }
+  for (const f of M.bOut) { const c = f[3], q = qb[c]; if (f[1]) fx[f[0]] = -f[2] * q; else fy[f[0]] = -f[2] * q; qOut += q * cell; }
+  // the bed's change this step, held to BED_STEP_MAX
+  const dtReal = MAC_ADV * cell / k, a0 = dtReal * (T.morfac > 0 ? T.morfac : 1) / ((1 - BED_POROSITY) * cell);
+  let worst = 0;
+  for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) {
+    const c = IX(i, j); if (!act[c]) continue;
+    const div = fx[c] - fx[c - 1] + fy[c] - fy[c - W]; if (Math.abs(div) > worst) worst = Math.abs(div);
+  }
+  const a = worst * a0 > BED_STEP_MAX ? BED_STEP_MAX / worst : a0;
+  // room: a cell about to take more sand than brings its water down to BED_MIN_DEPTH has what comes in to it cut
+  // to what fits. A face's flux is one cell's loss and the next one's gain, so cutting it keeps the sand.
+  // (Cutting what goes into a full cell leaves more in the cell upstream of it, which may then be full itself:
+  // repeated until every cell fits, or eight times.)
+  if (!T.room || T.room.length !== SIZE) T.room = new Float32Array(SIZE);
+  const room = T.room; let cut = false;
+  for (let pass = 0; pass < 8; pass++) {
+    let tight = false;
+    for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) {
+      const c = IX(i, j); room[c] = 1; if (!act[c]) continue;
+      const gain = -a * (fx[c] - fx[c - 1] + fy[c] - fy[c - W]); if (gain <= 1e-9) continue;
+      const space = Math.max(0, terrainLevel(i) - terrainGround(i, j) - BED_MIN_DEPTH);
+      if (gain > space + 1e-9) { room[c] = space / gain; tight = true; }
+    }
+    if (!tight) break;
+    cut = true;
+    for (let j = 1; j <= NY; j++) for (let i = 0; i <= NX; i++) { const c = IX(i, j); if (fx[c] > 0) { if (i < NX) fx[c] *= room[c + 1]; } else if (fx[c] < 0 && i >= 1) fx[c] *= room[c]; }
+    for (let j = 0; j <= NY; j++) for (let i = 1; i <= NX; i++) { const c = IX(i, j); if (fy[c] > 0) { if (j < NY) fy[c] *= room[c + W]; } else if (fy[c] < 0 && j >= 1) fy[c] *= room[c]; }
+  }
+  if (cut) {
+    qIn = 0; qOut = 0;
+    for (const f of M.bIn) qIn += Math.abs(f[1] ? fx[f[0]] : fy[f[0]]) * cell;
+    for (const f of M.bOut) qOut += Math.abs(f[1] ? fx[f[0]] : fy[f[0]]) * cell;
+  }
+  let ero = 0, fil = 0;
+  for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) {
+    const c = IX(i, j); if (!act[c]) continue;
+    const ch = -a * (fx[c] - fx[c - 1] + fy[c] - fy[c - W]);
+    dz[(i - 1) + NX * (j - 1)] += ch; if (ch < 0) ero -= ch; else fil += ch;
+  }
+  terrainSlump();
+  const A = cell * cell * (1 - BED_POROSITY), tBed = a * (1 - BED_POROSITY) * cell;      // seconds of the bed's time this step
+  bedStats.time += tBed; bedStats.factor = tBed / dtReal; bedStats.eroded += ero * A; bedStats.filled += fil * A;
+  bedStats.in += qIn * tBed; bedStats.out += qOut * tBed;
+  // the water follows the bed: its depth is rebuilt every 12 steps, and what is wet and dry with it
+  if (++T.bedDirty >= 12) {
+    T.bedDirty = 0; T.top = undefined;
+    let lo = 0, hi = 0; for (let q = 0; q < dz.length; q++) { if (dz[q] < lo) lo = dz[q]; if (dz[q] > hi) hi = dz[q]; }
+    bedStats.min = lo; bedStats.max = hi;
+    depthDirty = true; solidMaskDirty = true; buildSolidMask();
+    if (typeof surfUI !== 'undefined') surfUI.bedSig = '';
+  }
+}
+// Slumping to the angle of repose: between two neighbours, one of them under water, the higher gives the
+// lower half of what stands above the repose slope. Two sweeps a step; what one cell loses the other gains.
+function terrainSlump() {
+  const T = terrain, dz = T.dz, lim = BED_REPOSE * T.cell;
+  const wetAt = (i, j) => !terrainDry(i, j);
+  for (let sweep = 0; sweep < 2; sweep++) {
+    for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) {
+      const za = terrainGround(i, j); if (!(za === za)) continue;
+      for (const [di, dj] of [[1, 0], [0, 1]]) {
+        const i2 = i + di, j2 = j + dj; if (i2 > NX || j2 > NY) continue;
+        const zb = terrainGround(i2, j2); if (!(zb === zb)) continue;
+        const diff = za - zb; if (Math.abs(diff) <= lim) continue;
+        if (!wetAt(i, j) && !wetAt(i2, j2)) continue;          // dry ground beside dry ground keeps its shape
+        // a bank that came in steeper than repose (a quay, a cut bank) stands as it was drawn, until the bed makes it steeper
+        if (Math.abs(diff) <= Math.abs(T.z[(i - 1) + NX * (j - 1)] - T.z[(i2 - 1) + NX * (j2 - 1)]) + 1e-6) continue;
+        const stand = Math.max(lim, Math.abs(T.z[(i - 1) + NX * (j - 1)] - T.z[(i2 - 1) + NX * (j2 - 1)]));
+        let move = 0.5 * (Math.abs(diff) - stand) * 0.5 * Math.sign(diff);
+        // what slides into water does not fill it past BED_MIN_DEPTH either
+        const lowWet = move > 0 ? wetAt(i2, j2) : wetAt(i, j), lowZ = move > 0 ? zb : za, li = move > 0 ? i2 : i;
+        if (lowWet) { const space = Math.max(0, terrainLevel(li) - lowZ - BED_MIN_DEPTH); if (Math.abs(move) > space) move = Math.sign(move) * space; }
+        dz[(i - 1) + NX * (j - 1)] -= move; dz[(i2 - 1) + NX * (j2 - 1)] += move;
+      }
+    }
+  }
 }
 // The water surface over column i: the downstream level, or with an upstream level (levelUp) a plane
 // falling from it at the inflow edge to the downstream level at the outflow edge. A river on a gradient
@@ -279,7 +424,7 @@ function terrainShownZ(x, y) {
   if (T.top === undefined) { let m = -Infinity; for (let q = 0; q < T.z.length; q++) if (T.z[q] > m) m = T.z[q]; T.top = isFinite(m) ? m : 0; }
   const fx = Math.min(NX - 1, Math.max(0, x / cellW - 1.5)), fy = Math.min(NY - 1, Math.max(0, y / cellH - 1.5));
   const i = Math.min(NX - 2, Math.floor(fx)), j = Math.min(NY - 2, Math.floor(fy)), tx = fx - i, ty = fy - j;
-  const at = (a, b) => { const v = T.z[a + NX * b]; return v === v ? v : T.top; };
+  const at = (a, b) => { const v = T.z[a + NX * b]; return v === v ? (T.dz ? v + T.dz[a + NX * b] : v) : T.top; };      // the ground as it is now
   const z = (at(i, j) * (1 - tx) + at(i + 1, j) * tx) * (1 - ty) + (at(i, j + 1) * (1 - tx) + at(i + 1, j + 1) * tx) * ty;
   return z * (WATER_DEPTH_PX / WATER_DEPTH_M) + depoZ(x, y);      // 320 bed units to the metre, the deposit's own scale
 }
@@ -1011,6 +1156,7 @@ function velocityStep() {
     }
   setBnd(1, u); setBnd(2, v);
   M.uLast.set(u); M.vLast.set(v);
+  if (terrain && terrain.erosion) terrainBedStep();
 }
 
 // What the slider does to sediment. In a real river a rougher bed, carrying the same
@@ -1105,7 +1251,7 @@ function respawnParticle() {
 // millimetre), not the mesh: a saved scene opens without the file, but its window cannot be moved.
 const surfUI = { mesh: null, name: '', win: null, placing: false, wasPaused: true, grab: null,
                  ov: null, ovCanvas: null, ovLevel: NaN, fine: null, bedCanvas: null, bedSig: '', level: 0, levelUp: null, discharge: 0, inflow: null, manning: TERRAIN_MANNING, frame: 0,
-                 openings: null, byHand: false };     // openings: null for the river's own (in at the left edge, out at the right); byHand once the list has been edited
+                 openings: null, byHand: false, erosion: false, grain: 0.5, morfac: 200 };     // grain in mm, as the box has it     // openings: null for the river's own (in at the left edge, out at the right); byHand once the list has been edited
 const SURF_FINE = 3;                      // the display grid, and the cell average, sample each flow cell 3 x 3
 
 function surfNote(text) { const el = document.getElementById('surf-note'); if (el) el.textContent = text; }
@@ -1308,7 +1454,9 @@ function surfApply() {
 // A terrain goes under the river: the bed drawing becomes the terrain's, the bed editor closes, the run starts again.
 function surfStart(z, cell) {
   const U = surfUI;
-  setTerrain({ z, cell, level: U.level, levelUp: U.levelUp, discharge: U.discharge, inflow: U.inflow, manning: U.manning, openings: U.openings });
+  setTerrain({ z, cell, level: U.level, levelUp: U.levelUp, discharge: U.discharge, inflow: U.inflow, manning: U.manning, openings: U.openings,
+               erosion: U.erosion, grain: U.grain / 1000, morfac: U.morfac, dz: U.dzRestore || null });
+  U.dzRestore = null;
   model.renderBed = surfRenderBed; model.shownBedZ = terrainShownZ; U.bedSig = '';
   model.bedTotal = (z, x, y) => depoZ(x, y);       // the drawn bed is not on the site: the grains feel the deposit only
   // the site has a true shape: the canvas takes the grid's proportions, so its cells are square on the screen
@@ -1324,7 +1472,7 @@ function surfStart(z, cell) {
 function surfRemove() {
   const U = surfUI;
   surfPlace(false);
-  U.mesh = null; U.win = null; U.fine = null; U.ov = null; U.openings = null; U.byHand = false; U.inflow = null;
+  U.mesh = null; U.win = null; U.fine = null; U.ov = null; U.openings = null; U.byHand = false; U.inflow = null; U.erosion = false;
   if (terrain) {
     setTerrain(null); delete model.renderBed; delete model.shownBedZ; delete model.bedTotal;
     delete model.canvasAspect; if (typeof windowResized === 'function') windowResized();
@@ -1339,6 +1487,7 @@ function surfRefresh() {
   const U = surfUI;
   if (!terrain) return;
   terrain.level = U.level; terrain.levelUp = U.levelUp == null ? U.level : U.levelUp; terrain.discharge = U.discharge || 0; terrain.manning = U.manning;
+  terrain.erosion = U.erosion; terrain.grain = U.grain / 1000; terrain.morfac = U.morfac;
   setTerrainInflow(U.inflow); setTerrainOpenings(U.openings);
   depthDirty = true; solidMaskDirty = true; buildSolidMask(); if (mac) mac.built = false; U.bedSig = '';
   updateBedBuffer();
@@ -1348,14 +1497,20 @@ function surfRenderBed(g) {
   const U = surfUI, T = terrain;
   if (!T) return;
   const grid = (U.fine && U.fine.z.length === NX * NY * SURF_FINE * SURF_FINE) ? U.fine : { z: T.z, nx: NX, ny: NY };
-  const sig = [grid.nx, T.level, T.levelUp].join();
+  const sig = [grid.nx, T.level, T.levelUp, T.dz ? bedStats.time : 0].join();
   if (!U.bedCanvas) U.bedCanvas = document.createElement('canvas');
   if (sig !== U.bedSig) {
     U.bedCanvas.width = grid.nx; U.bedCanvas.height = grid.ny;
     const c = U.bedCanvas.getContext && U.bedCanvas.getContext('2d');
     if (c && c.createImageData) {
       const im = c.createImageData(grid.nx, grid.ny), per = grid.nx / NX;
-      for (let q = 0; q < grid.z.length; q++) surfColour(grid.z[q], terrainLevel(Math.floor((q % grid.nx) / per) + 1), im.data, q * 4);
+      for (let q = 0; q < grid.z.length; q++) {
+        const ci = Math.floor((q % grid.nx) / per), cj = Math.floor(Math.floor(q / grid.nx) / per), d = T.dz ? T.dz[ci + NX * cj] : 0;
+        surfColour(grid.z[q] + d, terrainLevel(ci + 1), im.data, q * 4);
+        // where the bed has moved: cut ground toward red, built ground toward pale yellow, by how far (full at half a metre)
+        if (d < -0.02 || d > 0.02) { const t = Math.min(0.7, Math.abs(d) / 0.5), k4 = q * 4, to = d < 0 ? [215, 70, 60] : [255, 232, 140];
+          for (let b = 0; b < 3; b++) im.data[k4 + b] += (to[b] - im.data[k4 + b]) * t; }
+      }
       c.putImageData(im, 0, 0);
     }
     U.bedSig = sig;
@@ -1383,22 +1538,31 @@ function surfSyncControls() {
   const len = U.win ? U.win.length : (terrain ? terrain.cell * NX : 0);
   const mm = (v) => String(Math.round(v * 1000) / 1000);          // to the millimetre, so a level read back from the box is the level that was set
   set('surf-length', len ? len.toFixed(1) : ''); set('surf-level', mm(U.level)); set('surf-level-up', U.levelUp == null ? '' : mm(U.levelUp));
-  set('surf-q', U.discharge ? String(U.discharge) : ''); set('surf-n', String(U.manning)); surfRenderOpenings();
+  set('surf-q', U.discharge ? String(U.discharge) : ''); set('surf-n', String(U.manning)); set('surf-grain', String(U.grain)); set('surf-morfac', String(U.morfac));
+  const eb = document.getElementById('surf-erosion'); if (eb) { eb.className = U.erosion ? 'tg-on' : 'tg-off'; eb.textContent = U.erosion ? 'erosion on' : 'erosion off'; } surfRenderOpenings();
   const ln = document.getElementById('surf-length'); if (ln) ln.disabled = !U.mesh;
 }
 function surfHud() {
   const U = surfUI;
   if (terrain && typeof bedMode !== 'undefined' && bedMode) toggleBedMode();      // M opens the bed editor: not on a terrain
+  if (terrain && terrain.erosion && terrain.dz && !U.placing && U.frame % 30 === 15) updateBedBuffer();     // the bed's picture follows the bed
   if (!terrain || U.placing || (U.frame++ % 20)) return;
   const st = terrainStats(); if (!st) return;
   const sp = terrainDischarge() > 0 ? `${st.discharge.toFixed(0)} m3/s in through ${st.inflowWidth.toFixed(0)} m at ${st.inflowSpeed.toFixed(2)} m/s; mean ${st.meanSpeed.toFixed(2)}, fastest ${st.maxSpeed.toFixed(2)} m/s` : `inflow ${st.inflowWidth.toFixed(0)} m wide; set a discharge to read speeds in m/s`;
-  surfNote(`cells ${terrain.cell.toFixed(2)} m · ${(100 * st.wetShare).toFixed(0)}% under water, deepest ${st.deepest.toFixed(2)} m · ${sp}`);
+  let bedLine = '';
+  if (terrain.erosion) {
+    const hrs = bedStats.time / 3600, tm = hrs >= 48 ? (hrs / 24).toFixed(1) + ' days' : hrs.toFixed(1) + ' h';
+    bedLine = terrainDischarge() > 0 ? ` · bed after ${tm} (running ${bedStats.factor.toFixed(0)} times faster than the water): cut ${(-bedStats.min).toFixed(2)} m at most, built ${bedStats.max.toFixed(2)} m, ${bedStats.eroded.toFixed(0)} m3 of sand moved`
+                                     : ' · erosion needs a discharge';
+  }
+  surfNote(`cells ${terrain.cell.toFixed(2)} m · ${(100 * st.wetShare).toFixed(0)}% under water, deepest ${st.deepest.toFixed(2)} m · ${sp}${bedLine}`);
 }
 // the scene keeps the terrain (heights in millimetres, null where there is no ground)
 function surfState() {
   if (!terrain) return null;
   const U = surfUI;
   return { name: U.name, cell: terrain.cell, level: U.level, levelUp: U.levelUp, discharge: U.discharge, inflow: U.inflow, manning: U.manning, openings: U.openings,
+           erosion: U.erosion, grain: U.grain, morfac: U.morfac, dz: terrain.dz ? Array.from(terrain.dz, v => Math.round(v * 1000)) : null,
            nx: NX, ny: NY, z: Array.from(terrain.z, v => (v === v ? Math.round(v * 1000) : null)) };
 }
 function surfRestore(t) {
@@ -1410,6 +1574,8 @@ function surfRestore(t) {
   U.manning = t.manning == null ? TERRAIN_MANNING : Math.max(0, +t.manning);
   U.openings = Array.isArray(t.openings) && t.openings.length ? t.openings.map(o => ({ edge: o.edge, a: o.a == null ? null : +o.a, b: o.b == null ? null : +o.b, kind: o.kind === 'out' ? 'out' : 'in', q: +o.q || 0 })) : null;
   U.byHand = !!U.openings;
+  U.erosion = !!t.erosion; U.grain = +t.grain > 0 ? +t.grain : 0.5; U.morfac = +t.morfac > 0 ? +t.morfac : 200;
+  U.dzRestore = Array.isArray(t.dz) && t.dz.length === NX * NY ? Float32Array.from(t.dz, v => v / 1000) : null;
   surfStart(Float32Array.from(t.z, v => (v == null ? NaN : v / 1000)), +t.cell);
   return true;
 }
@@ -1445,7 +1611,7 @@ registerModel({
        <p><b>zone μ</b> and <b>brush r</b> belong to the friction brush, which comes after the toggles. <b>reset</b> puts all of these back.</p>` },
     { id: 'river-surface', after: 'river-physics', target: '#surf-import', title: 'A site of your own', text:
       `<p><b>import surface</b> brings in a site of your own, a surface modeled in Rhino or Blender and saved as an OBJ file in meters. The file is read in your browser and is not uploaded. The whole model appears from above with a window on it. Drag the window onto the stretch you want, turn it with the round handle so the water runs in at the edge drawn bright with an arrow and out at the opposite edge, and set the <b>site length</b> in meters. The grid has the same number of cells whatever the size, so the smaller the site, the finer the detail the river can resolve.</p>
-       <p><b>run on it</b> starts the river on that ground. The <b>water level</b>, in meters on the model's own heights, decides what is wet and what is dry. Set an <b>upstream level</b> higher than the water level and the water surface slopes, for a river that drops along its course. Give it a <b>discharge</b> in cubic meters per second and the line under the settings shows the speeds in meters per second. <b>roughness</b> is how much the bed holds the water back, as Manning's n. A rougher bed slows shallow water more than deep, so more of the river keeps to its channel. <b>openings</b> lists where water comes in and where it leaves. Each has an edge of the site, a stretch of that edge in meters, and for an inflow its own discharge, so a tributary can join from the side. Layers in your model named inflow or outflow set these for you where they meet the window's edge, and a number at the end of an inflow's name is its discharge.</p>
+       <p><b>run on it</b> starts the river on that ground. The <b>water level</b>, in meters on the model's own heights, decides what is wet and what is dry. Set an <b>upstream level</b> higher than the water level and the water surface slopes, for a river that drops along its course. Give it a <b>discharge</b> in cubic meters per second and the line under the settings shows the speeds in meters per second. <b>roughness</b> is how much the bed holds the water back, as Manning's n. A rougher bed slows shallow water more than deep, so more of the river keeps to its channel. With <b>erosion</b> on and a discharge set, the water carries the ground itself. Fast water cuts the bed and the sand settles where the water slows, a bank falls in when the bed beside it is cut away, and the cut ground shows red and the built ground yellow. <b>grain size</b> sets how easily the bed moves and <b>bed speed-up</b> runs the bed faster than the water, since a real bed takes hours and days to change. <b>openings</b> lists where water comes in and where it leaves. Each has an edge of the site, a stretch of that edge in meters, and for an inflow its own discharge, so a tributary can join from the side. Layers in your model named inflow or outflow set these for you where they meet the window's edge, and a number at the end of an inflow's name is its discharge.</p>
        <p>The water surface here is a flat or evenly sloping sheet, so it does not pile up behind things the way real water does, and the speeds are an estimate from that simpler surface. The site is saved with the scene in your browser, and <b>export case</b> writes the site at its real size.</p>` },
     { id: 'river-fric', after: 'toggles', target: '#toggle-fric', title: 'Painting roughness', text:
       `<p><b>fric</b> lets you paint rough ground onto the site, like a reed bed, a planted bank or a stretch of riprap. Click it once for <b>fric+</b> and drag on the site to paint roughness on. Click again for <b>fric-</b> to rub it off, and once more to stop painting.</p>
@@ -1472,6 +1638,9 @@ registerModel({
 <div class="ctrl-row"><label>upstream level (m)</label><input type="number" id="surf-level-up" step="0.05" placeholder="same" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div class="ctrl-row"><label>discharge (m³/s)</label><input type="number" id="surf-q" min="0" step="1" placeholder="none" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div class="ctrl-row"><label>roughness (Manning n)</label><input type="number" id="surf-n" min="0" max="0.2" step="0.005" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
+<div class="ctrl-toggles" style="margin:4px 0"><button id="surf-erosion" class="tg-off" title="The ground is carried by the water. Needs a discharge.">erosion off</button><button id="surf-bed-reset" title="Put the ground back as it was imported">reset bed</button></div>
+<div class="ctrl-row"><label>grain size (mm)</label><input type="number" id="surf-grain" min="0.05" max="200" step="0.05" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
+<div class="ctrl-row"><label>bed speed-up</label><input type="number" id="surf-morfac" min="1" max="5000" step="10" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div class="ctrl-row" style="margin-top:3px"><label>openings: in or out, edge, from, to (m), m³/s</label><button class="reset-btn" id="surf-open-add" title="add an opening">+</button></div>
 <div id="surf-openings"></div>
 <div id="surf-note" style="font-size:9px;color:rgba(255,255,255,0.45);line-height:1.5;margin:4px 0 2px"></div>
@@ -1497,6 +1666,10 @@ registerModel({
         on('surf-level', 'change', () => { const v = num('surf-level'); if (v !== null) { surfUI.level = v; surfRefresh(); } });
         on('surf-level-up', 'change', () => { surfUI.levelUp = num('surf-level-up'); surfRefresh(); });
         on('surf-q', 'change', () => { surfUI.discharge = Math.max(0, num('surf-q') || 0); surfRefresh(); });
+        on('surf-erosion', 'click', function () { this.blur(); surfUI.erosion = !surfUI.erosion; surfRefresh(); surfSyncControls(); });
+        on('surf-bed-reset', 'click', function () { this.blur(); terrainBedReset(); buildSolidMask(); surfUI.bedSig = ''; updateBedBuffer(); });
+        on('surf-grain', 'change', () => { const v = num('surf-grain'); surfUI.grain = v > 0 ? Math.max(0.05, Math.min(200, v)) : 0.5; surfRefresh(); surfSyncControls(); });
+        on('surf-morfac', 'change', () => { const v = num('surf-morfac'); surfUI.morfac = v > 0 ? Math.max(1, Math.min(5000, v)) : 200; surfRefresh(); surfSyncControls(); });
         on('surf-n', 'change', () => { const v = num('surf-n'); surfUI.manning = v === null ? TERRAIN_MANNING : Math.max(0, Math.min(0.2, v)); surfRefresh(); surfSyncControls(); });
         on('surf-open-add', 'click', function () { this.blur(); surfEditOpening(-1, 'add'); });
         on('surf-openings', 'change', (ev) => { const t = ev.target, row = t && t.closest ? t.closest('[data-k]') : null; if (row && t.dataset && t.dataset.f) surfEditOpening(+row.dataset.k, t.dataset.f, t.value); });
@@ -1582,9 +1755,9 @@ registerModel({
   // Sediment rules, read by the interface's particle code every frame.
   rules: {
     get settleThresh() { return settleThresh; },
-    get settleProb() { return settleProb; },
+    get settleProb() { return terrain && terrain.erosion ? 0 : settleProb; },      // while the bed itself moves the grains only show the flow
     get erosionThresh() { return erosionThresh; },
-    get erosionProb() { return erosionProb; },
+    get erosionProb() { return terrain && terrain.erosion ? 0 : erosionProb; },
     minTravelX: MIN_TRAVEL_X, minAge: MIN_PARTICLE_AGE, maxAge: MAX_PARTICLE_AGE,
     bedSettleOnBed: BED_SETTLE_ON_BED,
     nearBed,

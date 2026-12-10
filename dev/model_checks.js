@@ -754,6 +754,76 @@ module.exports = function ({ app, S, check }) {
       app.run("setTerrain(null); buildSolidMask(); rebuildDepthGrid()");
     }
 
+    // 13. the bed moves (stage 4): Meyer-Peter and Mueller bedload from the real speeds, Exner, slumping
+    {
+      const bed = (fn, t, frames) => { globalThis.__tz = new Float32Array(NX * NY); for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) globalThis.__tz[i + NX * j] = fn(i + 1, j + 1);
+        globalThis.__tt = Object.assign({ z: globalThis.__tz, cell: 2.5, level: 0, manning: 0.03, erosion: true, grain: 0.0005, morfac: 200 }, t);
+        app.run("obstacles = []; friction = 0; fricDirty = true; inflowVel = 2.5; depoGrid.fill(0); setTerrain(globalThis.__tt); terrainBedReset(); terrain.erosion = globalThis.__tt.erosion; buildSolidMask(); restartFlow(false)");
+        for (let q = 0; q < frames; q++) app.run("simTime += DT; model.step()");
+        return app.run("({ dz: terrain.dz ? Array.from(terrain.dz) : null, st: Object.assign({}, bedStats), scale: terrainSpeedScale() })"); };
+      const dzAt = (r, i, j) => r.dz[(i - 1) + NX * (j - 1)];
+      // the formula: nothing under the critical Shields number, and above it the textbook value
+      const qb = app.run("[bedloadMPM(0.2, 2, 0.03, 0.0005), bedloadMPM(1, 4, 0.03, 0.0005), bedloadMPM(1, 4, 0.03, 0.02)]");
+      const theta = 0.03 * 0.03 * 1 / (1.65 * 0.0005 * Math.cbrt(4)), want = 8 * Math.pow(theta - 0.047, 1.5) * Math.sqrt(1.65 * 9.81 * Math.pow(0.0005, 3));
+      check(qb[0] === 0 && Math.abs(qb[1] / want - 1) < 1e-9 && qb[2] === 0, "bed: bedload is Meyer-Peter and Mueller's, and nothing moves under the critical shear",
+        `0.2 m/s in 2 m of water carries ${qb[0]}; 1 m/s in 4 m carries ${qb[1].toExponential(3)} m2/s of 0.5 mm sand (${want.toExponential(3)} by the formula) and ${qb[2]} of 20 mm gravel`);
+
+      // a level bed in uniform flow is in balance: 450 m3/s through 225 m by 2 m is 1 m/s everywhere, and the bed holds
+      const level = bed(() => -2, { discharge: 450 }, 300);
+      const lv = level.dz.reduce((p, q) => Math.max(p, Math.abs(q)), 0);
+      check(lv < 2e-3 && level.st.in > 0 && Math.abs(level.st.in / level.st.out - 1) < 0.01, "bed: a level bed under uniform flow holds, as much sand leaving as coming in",
+        `largest change ${(lv * 1000).toFixed(2)} mm after ${(level.st.time / 3600).toFixed(1)} h of the bed's time; sand in ${level.st.in.toFixed(2)} m3, out ${level.st.out.toFixed(2)} m3`);
+
+      // a hump across the channel, 1 m high in 3 m of water: the flow speeds up over it, takes sand off its crest
+      // and upstream face and lays it down in its lee, so the hump moves downstream. Sand is conserved.
+      const hump = bed((i) => -3 + Math.exp(-Math.pow((i - 60) / 8, 2)), { discharge: 500 }, 500);
+      const prof = (r) => { const a = []; for (let i = 1; i <= NX; i++) a.push(-3 + Math.exp(-Math.pow((i - 60) / 8, 2)) + dzAt(r, i, 45)); return a; };
+      const cen = (a) => { let s = 0, m = 0; a.forEach((z, k) => { const w = Math.max(0, z + 3); s += w * (k + 1); m += w; }); return s / m; };
+      const h1 = prof(hump), moved = cen(h1) - 60, vol = hump.dz.reduce((p, q) => p + q, 0) * 2.5 * 2.5 * 0.6;
+      check(dzAt(hump, 56, 45) < -0.01 && dzAt(hump, 70, 45) > 0.01 && moved > 0.5 && Math.abs(vol - (hump.st.in - hump.st.out)) < 0.02 * hump.st.eroded && hump.st.eroded > 1,
+        "bed: a hump is cut on its upstream face and built in its lee, so it moves downstream, and no sand is made or lost",
+        `after ${(hump.st.time / 3600).toFixed(1)} h: ${(dzAt(hump, 56, 45) * 100).toFixed(1)} cm on the upstream face, ${(dzAt(hump, 70, 45) * 100).toFixed(1)} cm in the lee, the hump ${(moved * 2.5).toFixed(1)} m downstream; bed volume changed ${vol.toFixed(2)} m3, sand in less out ${(hump.st.in - hump.st.out).toFixed(2)} m3, ${hump.st.eroded.toFixed(0)} m3 moved`);
+
+      // a narrowing: banks close the channel to a third of its width. The water runs three times as fast there and scours.
+      const gap = bed((i, j) => (i > 70 && i <= 90 && (j <= 30 || j > 60)) ? 1 : -2, { discharge: 150 }, 500);
+      const inGap = dzAt(gap, 80, 45), wide = dzAt(gap, 20, 45), below = Math.max(...[100, 105, 110, 115, 120].map(i => dzAt(gap, i, 45)));
+      check(inGap < -0.05 && Math.abs(wide) < 0.2 * Math.abs(inGap) && below > 0.01, "bed: where banks narrow the channel the faster water scours, and the sand settles where it widens again",
+        `after ${(gap.st.time / 3600).toFixed(1)} h: ${(inGap * 100).toFixed(0)} cm in the narrows, ${(wide * 100).toFixed(1)} cm upstream of it, +${(below * 100).toFixed(0)} cm below it`);
+
+      // shallow margins: a channel 3 m deep between shelves under 30 cm of water, the river let in at one speed across
+      // all of it, so the shelves' water arrives faster than they can keep it and drops its sand. The shelves build
+      // up, but never out of the water: sand a cell has no room for goes on downstream, the section the river
+      // comes in through stays as wide as it was, and the books still balance.
+      app.run("mac.evenInflow = true");
+      const shelf = bed((i, j) => (j > 30 && j <= 60) ? -3 : -0.3, { discharge: 200 }, 600);
+      app.run("mac.evenInflow = false");
+      const sh = app.run("(() => { let top = -Infinity, dry = 0; for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) { const g = terrainGround(i, j); if (g > top) top = g; dry += solid[IX(i, j)]; } return [top, dry, mac.bIn.length, terrainStats().maxSpeed]; })()");
+      const shVol = shelf.dz.reduce((p, q) => p + q, 0) * 2.5 * 2.5 * 0.6, built = shelf.dz.reduce((p, q) => Math.max(p, q), 0);
+      check(built > 0.05 && sh[0] <= -0.14 && sh[1] === 0 && sh[2] === NY && sh[3] < 5 && Math.abs(shVol - (shelf.st.in - shelf.st.out)) < 0.02 * shelf.st.eroded,
+        "bed: sand does not fill shallow water to the surface, so the river is never squeezed out of its margins, and the sand it could not drop is still accounted for",
+        `the shelves built up ${(built * 100).toFixed(0)} cm, to ${(-sh[0] * 100).toFixed(0)} cm under the water at the least; ${sh[1]} cells dry, ${sh[2]} of ${NY} inflow faces open, fastest water ${sh[3].toFixed(2)} m/s; bed volume ${shVol.toFixed(1)} m3 against sand in less out ${(shelf.st.in - shelf.st.out).toFixed(1)} m3`);
+
+      // slumping: a pit 3 m deep and one cell wide cut in a level bed under still water relaxes to the angle of repose (32 degrees), with its volume kept
+      app.run("setTerrain({ z: new Float32Array(NX * NY).fill(-2), cell: 2.5, level: 0, erosion: true }); terrain.dz = new Float32Array(NX * NY); terrain.dz[79 + NX * 44] = -3; for (let q = 0; q < 200; q++) terrainSlump()");
+      const pit = app.run("(() => { let steep = 0, sum = 0; const d = terrain.dz; for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) { sum += d[i + NX * j]; if (i + 1 < NX) steep = Math.max(steep, Math.abs(d[i + NX * j] - d[i + 1 + NX * j]) / 2.5); if (j + 1 < NY) steep = Math.max(steep, Math.abs(d[i + NX * j] - d[i + NX * (j + 1)]) / 2.5); } return [steep, sum, d[79 + NX * 44]]; })()");
+      // and a bank that came in steep stands until the bed deepens beside it
+      app.run("(() => { const z = new Float32Array(NX * NY).fill(-2); for (let j = 0; j < 20; j++) for (let i = 0; i < NX; i++) z[i + NX * j] = 2; setTerrain({ z, cell: 2.5, level: 0, erosion: true }); terrain.dz = new Float32Array(NX * NY); for (let q = 0; q < 50; q++) terrainSlump(); })()");
+      const stood = app.run("terrain.dz.reduce((p, q) => Math.max(p, Math.abs(q)), 0)");
+      app.run("for (let i = 0; i < NX; i++) terrain.dz[i + NX * 20] = -2; for (let q = 0; q < 100; q++) terrainSlump()");
+      const fell = app.run("[terrain.dz[80 + NX * 19], terrain.dz[80 + NX * 20]]");
+      check(Math.abs(pit[0] - Math.tan(32 * Math.PI / 180)) < 0.02 && Math.abs(pit[1] + 3) < 1e-3 && pit[2] > -3 && stood === 0 && fell[0] < -0.2 && fell[1] > -2,
+        "bed: ground steeper than the angle of repose slumps to it and keeps its volume; a bank drawn steep stands until the bed is cut away beside it, then falls in",
+        `the pit: steepest slope ${pit[0].toFixed(3)} (tan 32 degrees is 0.625), volume ${pit[1].toFixed(3)} m per cell (-3 cut); a 4 m bank left alone moved ${stood} m; with the bed beside it cut 2 m deeper the bank's edge dropped ${(-fell[0]).toFixed(2)} m`);
+
+      // with no discharge there are no real speeds and the bed does not move; with erosion off there is no bed layer at all
+      const noQ = bed((i) => -3 + Math.exp(-Math.pow((i - 60) / 8, 2)), { discharge: 0 }, 60), off = bed(() => -2, { discharge: 450, erosion: false }, 20);
+      const grainsStill = app.run("(() => { setTerrain({ z: new Float32Array(NX * NY).fill(-2), cell: 2.5, level: 0, erosion: true, discharge: 10 }); const a = [model.rules.settleProb, model.rules.erosionProb]; terrain.erosion = false; return a.concat([model.rules.settleProb > 0]); })()");
+      check(noQ.dz === null && off.dz === null && grainsStill[0] === 0 && grainsStill[1] === 0 && grainsStill[2] === true,
+        "bed: without a discharge, or with erosion off, the bed does not move; while it moves the grains only show the flow",
+        `no discharge: bed layer ${noQ.dz === null ? "none" : "made"}; erosion off: ${off.dz === null ? "none" : "made"}; the grains' settle and lift chances while the bed moves: ${grainsStill[0]}, ${grainsStill[1]}`);
+      app.run("setTerrain(null); buildSolidMask(); rebuildDepthGrid()");
+    }
+
     // 10. the page's side: a mesh is placed, run on, saved with the scene, put back, and removed
     {
       globalThis.SURFACE = require('../surface.js');
@@ -847,6 +917,29 @@ module.exports = function ({ app, S, check }) {
             && back.by === true && back.o.length === 3 && back.o[0].q === 60,
         "surface: the marked openings follow the window until one is edited by hand, and are saved with the scene",
         `window moved 10 m: tributary ${Nm ? Nm.a.toFixed(0) + ".." + Nm.b.toFixed(0) : "lost"} m along the top; by hand ${hand.o[1].q} m3/s kept after another move; restored ${back.o.length} openings`);
+    }
+
+    // 14. erosion on the page: switched on in the surface panel, the cut and built ground saved with the scene and put back, reset
+    {
+      const S2 = require('../surface.js'); globalThis.SURFACE = S2;
+      const L = ['o terrain'], hm = (x) => -3 + Math.exp(-Math.pow((x - 150) / 20, 2));
+      for (let a = 0; a <= 40; a++) { L.push(`v ${a * 10} 0 ${hm(a * 10)}`); L.push(`v ${a * 10} 225 ${hm(a * 10)}`); }
+      for (let a = 0; a < 40; a++) L.push(`f ${2 * a + 1} ${2 * a + 3} ${2 * a + 4} ${2 * a + 2}`);
+      globalThis.__mesh = S2.parseOBJ(L.join('\n'));
+      app.run("surfUse(globalThis.__mesh, 'hump.obj'); surfUI.level = 0; surfUI.discharge = 500; surfUI.erosion = true; surfUI.grain = 0.5; surfUI.morfac = 200; surfApply()");
+      for (let q = 0; q < 300; q++) app.run("simTime += DT; model.step()");
+      const run = app.run("({ on: terrain.erosion, grain: terrain.grain, has: !!terrain.dz, min: Math.min(...terrain.dz), max: Math.max(...terrain.dz), shown: zShown(shownBedZ(61.5 * cellW, 46.5 * cellH)), z0: terrain.z[60 + NX * 45], dz: terrain.dz[60 + NX * 45], time: bedStats.time })");
+      const saved = JSON.stringify(app.run("captureScene()")), exp = app.run("exportCaseState()");
+      const expZ = exp.terrain.z[60 + NX * 45] / 1000, expHasDz = exp.terrain.dz;
+      app.run("surfRemove()"); globalThis.__sc = JSON.parse(saved); app.run("applySavedScene(globalThis.__sc)");
+      const back = app.run("({ on: terrain.erosion, dz: terrain.dz ? terrain.dz[60 + NX * 45] : null, morfac: terrain.morfac, ui: surfUI.erosion })");
+      app.run("terrainBedReset()"); const reset = app.run("terrain.dz === null");
+      app.run("surfRemove()");
+      check(run.on && Math.abs(run.grain - 0.0005) < 1e-12 && run.has && run.min < -0.05 && run.max > 0.02 && Math.abs(run.shown - (run.z0 + run.dz)) < 0.02
+            && Math.abs(expZ - (run.z0 + run.dz)) < 0.002 && expHasDz === null
+            && back.on && back.ui && Math.abs(back.dz - run.dz) < 0.02 && back.morfac === 200 && reset,      // restoring runs one step, which moves the bed on by up to a centimetre
+        "surface: erosion switched on in the panel moves the bed; the 3D view, the export and the saved scene carry the ground as it has become, and reset puts it back",
+        `after ${(run.time / 3600).toFixed(1)} h of the bed's time: cut ${(-run.min).toFixed(2)} m, built ${run.max.toFixed(2)} m; on the hump's face the ground went from ${run.z0.toFixed(2)} to ${(run.z0 + run.dz).toFixed(2)} m, shown ${run.shown.toFixed(2)}, exported ${expZ.toFixed(2)}, restored change ${back.dz.toFixed(3)} m`);
     }
 
     // the canvas back to the size it had (the mock's window is the canvas, one sidebar wider than the canvas it gives)

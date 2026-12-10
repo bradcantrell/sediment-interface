@@ -35,7 +35,10 @@ function exportCaseState() {
   state.obstacles = state.obstacles.filter((o, i) => on[i]);
   if (depoGrid) state.deposit = { grid: Array.from(depoGrid), gw: GW, gh: GH, cell: DEPO_CELL };
   // On an imported surface the case is the site at its real size (the river's terrain, as it saves it).
-  if (typeof surfState === 'function') { const t = surfState(); if (t) state.terrain = t; }
+  if (typeof surfState === 'function') { const t = surfState(); if (t) {
+    // the ground as it is now: the imported heights with what the water has cut and built
+    if (t.dz) { t.z = t.z.map((v, k) => (v == null ? null : v + t.dz[k])); t.dz = null; }
+    state.terrain = t; } }
   state.sceneText = sceneFileText();
   return state;
 }
