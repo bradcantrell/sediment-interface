@@ -172,5 +172,19 @@ console.log('=== imported surfaces ===');
   check(m.counts.triangles === 504000 && g.covered === 1 && worst(g, w, f) < 0.01 && t2 - t0 < 15000, 'half a million triangles read and gridded', `${(text.length / 1e6).toFixed(0)} MB, parse ${t1 - t0} ms, grid ${t2 - t1} ms`);
 }
 
+// 10. the wireframe: the faces as modelled. A 2 by 1 grid of 10 m quads has 7 edges; each quad is two triangles
+//     whose shared diagonal is not an edge of the model, and the edge the two quads share comes twice.
+{
+  const text = ['o ground', 'v 0 0 0', 'v 10 0 0', 'v 20 0 0', 'v 0 10 0', 'v 10 10 0', 'v 20 10 0', 'f 1 2 5 4', 'f 2 3 6 5'].join('\n');
+  const m = SURFACE.parseOBJ(text), win = { cx: 10, cy: 5, length: 20, width: 10, rotation: 0 }, w = SURFACE.wireframe(m, win);
+  const diag = Array.from({ length: w.n }, (_, k) => Math.abs(w.segs[k * 4] - w.segs[k * 4 + 2]) > 1e-6 && Math.abs(w.segs[k * 4 + 1] - w.segs[k * 4 + 3]) > 1e-6).filter(Boolean).length;
+  const half = SURFACE.wireframe(m, { cx: 5, cy: 5, length: 9, width: 10, rotation: 0 });      // the east quad lies off this window
+  const tri = SURFACE.wireframe(SURFACE.parseOBJ('o ground\nv 0 0 0\nv 10 0 0\nv 0 10 0\nf 1 2 3'), win);
+  check(m.groups[0].edges.length === 4 && w.n === 8 && diag === 0 && Math.abs(w.meanLength - 10) < 1e-6 && half.n === 4 && tri.n === 3 && !w.tooMany
+        && SURFACE.wireframe(m, win, { max: 5 }).tooMany,
+        'the wireframe is the faces as modelled: a quad\'s diagonal is left out, faces off the window are left out, a triangle keeps its three edges',
+        `${w.n} segments for two quads (7 edges, the shared one twice), ${diag} diagonals, mean ${w.meanLength} m; ${half.n} in a window over one quad; ${tri.n} for a triangle`);
+}
+
 console.log(failures ? `\nSURFACE FAIL — ${failures} check(s)` : `\nSURFACE PASS — ${passes} checks`);
 process.exit(failures ? 1 : 0);

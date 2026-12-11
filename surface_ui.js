@@ -44,7 +44,7 @@ function surfReadFile(file, done) {
       const lib = new URL('surface.js', location.href).href;
       const src = 'importScripts(' + JSON.stringify(lib) + ');\n' +
         'onmessage = async (e) => { try { const m = SURFACE.parseOBJ(await e.data.text()); const tr = [];\n' +
-        '  for (const g of m.groups) { if (g.tris && g.tris.byteLength) tr.push(g.tris.buffer); if (g.pts && g.pts.byteLength) tr.push(g.pts.buffer); }\n' +
+        '  for (const g of m.groups) { if (g.tris && g.tris.byteLength) tr.push(g.tris.buffer); if (g.pts && g.pts.byteLength) tr.push(g.pts.buffer); if (g.edges && g.edges.byteLength) tr.push(g.edges.buffer); }\n' +
         '  postMessage({ m }, tr); } catch (err) { postMessage({ error: String((err && err.message) || err) }); } };';
       url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
       w = new Worker(url);
@@ -81,18 +81,85 @@ function surfPlace(on) {
   if (!on && surfUI.placing) paused = surfUI.wasPaused;
   surfUI.placing = on; surfUI.grab = null;
 }
-// height colours: water by depth under the level, land by height over it, nothing where the model has none
-function surfColour(z, level, out, k) {
+// A height map in one colour range (Brad 2026-12-11): a slate that lightens with height, from the lowest
+// ground shown to the highest, with nothing in it that says land or water. It stays in the background, light
+// and little saturated, so the mesh drawn over it and the water moving over it are what is read. Where the
+// water's edge lies is a thin line (surfShore), not a change of colour.
+function surfColour(z, lo, hi, out, k) {
   if (!(z === z)) { out[k] = 26; out[k + 1] = 27; out[k + 2] = 34; out[k + 3] = 255; return; }
-  if (z < level) { const t = Math.min(1, (level - z) / 6); out[k] = 22 - 10 * t; out[k + 1] = 150 - 95 * t; out[k + 2] = 215 - 95 * t; }
-  else { const t = Math.min(1, (z - level) / 3); out[k] = 122 + 110 * t; out[k + 1] = 108 + 95 * t; out[k + 2] = 78 + 70 * t; }
-  out[k + 3] = 255;
+  let t = hi > lo ? (z - lo) / (hi - lo) : 0.5; t = t < 0 ? 0 : t > 1 ? 1 : t;
+  t = t * t * (3 - 2 * t) * 0.35 + t * 0.65;                    // a little more contrast in the middle of the range
+  out[k] = 92 + 136 * t; out[k + 1] = 102 + 128 * t; out[k + 2] = 116 + 116 * t; out[k + 3] = 255;
+}
+// The range of heights a grid shows, without its extremes (the lowest and highest half percent), so one deep
+// hole or one tower does not flatten the rest.
+function surfRange(z) {
+  const v = []; const step = Math.max(1, Math.floor(z.length / 20000));
+  for (let q = 0; q < z.length; q += step) if (z[q] === z[q]) v.push(z[q]);
+  if (!v.length) return [0, 1];
+  v.sort((a, b) => a - b);
+  return [v[Math.floor(v.length * 0.005)], v[Math.min(v.length - 1, Math.floor(v.length * 0.995))]];
+}
+// The water's edge on an image of nx by ny pixels: a pixel under water with a dry neighbour is drawn darker.
+// wet(q) says whether pixel q is under water.
+function surfShore(data, nx, ny, wet) {
+  const W = new Uint8Array(nx * ny);
+  for (let q = 0; q < W.length; q++) W[q] = wet(q) ? 1 : 0;
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const q = j * nx + i; if (!W[q]) continue;
+    if ((i > 0 && !W[q - 1]) || (i < nx - 1 && !W[q + 1]) || (j > 0 && !W[q - nx]) || (j < ny - 1 && !W[q + nx])) {
+      const k = q * 4; data[k] += (38 - data[k]) * 0.6; data[k + 1] += (52 - data[k + 1]) * 0.6; data[k + 2] += (72 - data[k + 2]) * 0.6;
+    }
+  }
 }
 function surfImage(canvas, grid, level) {
   canvas.width = grid.nx; canvas.height = grid.ny;
-  const g = canvas.getContext('2d'), im = g.createImageData(grid.nx, grid.ny);
-  for (let q = 0; q < grid.z.length; q++) surfColour(grid.z[q], level, im.data, q * 4);
+  const g = canvas.getContext('2d'), im = g.createImageData(grid.nx, grid.ny), r = surfRange(grid.z);
+  for (let q = 0; q < grid.z.length; q++) surfColour(grid.z[q], r[0], r[1], im.data, q * 4);
+  surfShore(im.data, grid.nx, grid.ny, (q) => grid.z[q] < level);
   g.putImageData(im, 0, 0);
+}
+// The imported mesh itself, as a wireframe over the height map: the edges of its faces inside a site window,
+// drawn once into a canvas of w by h pixels and kept until the window, the size or the mesh changes. Fine
+// meshes are drawn fainter. One whose faces are smaller than about two pixels is not drawn at all: its lines
+// would cover the map. Returns the canvas, or null (no mesh in memory: a site restored from a saved scene
+// has its heights, not its mesh).
+const SURF_WIRE_MIN_PX = 2.2;
+function surfWireCanvas(key, win, w, h) {
+  const U = surfUI;
+  if (!U.mesh || !win || typeof SURFACE === 'undefined' || !SURFACE.wireframe || typeof document === 'undefined') return null;
+  if (!U.wires) U.wires = {};
+  w = Math.max(1, Math.round(w)); h = Math.max(1, Math.round(h));
+  const sig = [win.cx, win.cy, win.length, win.width, win.rotation, w, h, U.name, U.mesh.counts.triangles].join();
+  let W = U.wires[key];
+  if (W && W.sig === sig) return W.shown ? W.canvas : null;
+  W = U.wires[key] = { sig, canvas: (W && W.canvas) || document.createElement('canvas'), shown: false, n: 0, edgePx: 0, tooFine: false };
+  const wf = SURFACE.wireframe(U.mesh, win), sx = w / win.length, sy = h / win.width;
+  W.n = wf.n; W.edgePx = wf.meanLength * sx; W.edgeM = wf.meanLength; W.tooFine = wf.tooMany || (wf.n > 0 && W.edgePx < SURF_WIRE_MIN_PX);
+  if (!wf.n || W.tooFine) return null;
+  W.canvas.width = w; W.canvas.height = h;
+  const c = W.canvas.getContext && W.canvas.getContext('2d');
+  if (!c || !c.beginPath) return null;
+  c.clearRect(0, 0, w, h);
+  // an edge two faces share is drawn twice, so the strength is set for that
+  c.strokeStyle = 'rgba(24,28,38,' + Math.max(0.07, Math.min(0.36, (W.edgePx - SURF_WIRE_MIN_PX) / 40 + 0.07)).toFixed(3) + ')';
+  c.lineWidth = 1; c.lineCap = 'round';
+  const S = wf.segs;
+  for (let k = 0; k < wf.n; k += 4000) {
+    c.beginPath();
+    for (let q = k, e = Math.min(wf.n, k + 4000); q < e; q++) { c.moveTo(S[q * 4] * sx, S[q * 4 + 1] * sy); c.lineTo(S[q * 4 + 2] * sx, S[q * 4 + 3] * sy); }
+    c.stroke();
+  }
+  W.shown = true;
+  return W.canvas;
+}
+// A line for the note under the settings: what the wireframe shows, or why it does not.
+function surfWireNote(key) {
+  const W = surfUI.wires && surfUI.wires[key];
+  if (!surfUI.mesh) return 'mesh not shown: open the model again to see it';
+  if (!W || !W.n) return '';
+  const m = W.edgeM >= 10 ? W.edgeM.toFixed(0) : W.edgeM >= 1 ? W.edgeM.toFixed(1) : W.edgeM.toFixed(2);
+  return W.tooFine ? `mesh too fine to draw here (faces about ${m} m)` : `mesh faces about ${m} m`;
 }
 // model metres <-> canvas, in the placing view
 function surfView() {
@@ -113,6 +180,9 @@ function surfDrawPlacing() {
   g.save();
   g.fillStyle = 'rgb(8,8,16)'; g.fillRect(0, 0, width, height);
   g.imageSmoothingEnabled = true; g.drawImage(U.ovCanvas, v.ox, v.oy, o.sx * v.s, o.sy * v.s);
+  // the whole model's mesh over it
+  const wire = surfWireCanvas('placing', { cx: o.x0 + o.sx / 2, cy: o.y1 - o.sy / 2, length: o.sx, width: o.sy, rotation: 0 }, o.sx * v.s, o.sy * v.s);
+  if (wire) g.drawImage(wire, v.ox, v.oy, o.sx * v.s, o.sy * v.s);
   const k = surfCorners(U.win), C = (p) => surfToCanvas(p[0], p[1]);
   const nw = C(k.nw), ne = C(k.ne), se = C(k.se), sw = C(k.sw), tn = C(k.turn), ot = C(k.out), inn = C(k.inn);
   g.lineJoin = 'round'; g.lineWidth = 1.5; g.strokeStyle = 'rgba(255,255,255,0.9)'; g.fillStyle = 'rgba(255,255,255,0.06)';

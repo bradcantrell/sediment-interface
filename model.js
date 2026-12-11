@@ -1335,6 +1335,7 @@ function surfApply() {
   surfMarked();
   U.fine = SURFACE.heightGrid(U.mesh, U.win, NX * SURF_FINE, NY * SURF_FINE);
   if (U.fresh) { obstacles = []; selectedIdx = -1; U.fresh = false; }     // moving the window later keeps what was placed on the site
+  U.shownWin = Object.assign({}, U.win);          // the window this site was cut with: the wireframe is drawn for it
   surfStart(surfCellGrid(U.fine), U.win.length / NX);
   U.structures = surfStructures();
   surfPlace(false);
@@ -1386,7 +1387,7 @@ function surfStart(z, cell) {
 function surfRemove() {
   const U = surfUI;
   surfPlace(false);
-  U.mesh = null; U.win = null; U.fine = null; U.ov = null; U.openings = null; U.byHand = false; U.inflow = null; U.erosion = false;
+  U.mesh = null; U.win = null; U.shownWin = null; U.wires = null; U.fine = null; U.ov = null; U.openings = null; U.byHand = false; U.inflow = null; U.erosion = false;
   if (terrain) {
     setTerrain(null); delete model.renderBed; delete model.shownBedZ; delete model.bedTotal;
     delete model.canvasAspect; if (typeof windowResized === 'function') windowResized();
@@ -1417,14 +1418,17 @@ function surfRenderBed(g) {
     U.bedCanvas.width = grid.nx; U.bedCanvas.height = grid.ny;
     const c = U.bedCanvas.getContext && U.bedCanvas.getContext('2d');
     if (c && c.createImageData) {
-      const im = c.createImageData(grid.nx, grid.ny), per = grid.nx / NX;
+      const im = c.createImageData(grid.nx, grid.ny), per = grid.nx / NX, rg = surfRange(grid.z);      // the range of the ground as imported
+      const cellOf = (q) => Math.floor((q % grid.nx) / per) + NX * Math.floor(Math.floor(q / grid.nx) / per);
       for (let q = 0; q < grid.z.length; q++) {
         const ci = Math.floor((q % grid.nx) / per), cj = Math.floor(Math.floor(q / grid.nx) / per), d = T.dz ? T.dz[ci + NX * cj] : 0;
-        surfColour(grid.z[q] + d, terrainLevel(ci + 1), im.data, q * 4);
+        surfColour(grid.z[q] + d, rg[0], rg[1], im.data, q * 4);
         // where the bed has moved: cut ground toward red, built ground toward pale yellow, by how far (full at half a metre)
         if (d < -0.02 || d > 0.02) { const t = Math.min(0.7, Math.abs(d) / 0.5), k4 = q * 4, to = d < 0 ? [215, 70, 60] : [255, 232, 140];
           for (let b = 0; b < 3; b++) im.data[k4 + b] += (to[b] - im.data[k4 + b]) * t; }
       }
+      // the water's edge, as a line: the ground as it is now against the water surface over it
+      surfShore(im.data, grid.nx, grid.ny, (q) => { const cq = cellOf(q); return grid.z[q] + (T.dz ? T.dz[cq] : 0) < terrainLevel(cq % NX + 1); });
       c.putImageData(im, 0, 0);
     }
     U.bedSig = sig;
@@ -1433,6 +1437,9 @@ function surfRenderBed(g) {
   if (ctx && ctx.drawImage) {
     ctx.save(); ctx.imageSmoothingEnabled = true; ctx.globalAlpha = 0.85;
     ctx.drawImage(U.bedCanvas, cellW, cellH, NX * cellW, NY * cellH);                 // flow cell (i, j) spans i cellW to (i + 1) cellW
+    // the mesh as it was modelled, over the height map
+    const wire = surfWireCanvas('site', U.shownWin, NX * cellW, NY * cellH);       // the window the site was cut with
+    if (wire) { ctx.globalAlpha = 1; ctx.drawImage(wire, cellW, cellH, NX * cellW, NY * cellH); }
     ctx.restore();
   }
   g.noStroke();
@@ -1469,7 +1476,8 @@ function surfHud() {
     bedLine = terrainDischarge() > 0 ? ` · bed after ${tm} (running ${bedStats.factor.toFixed(0)} times faster than the water): cut ${(-bedStats.min).toFixed(2)} m at most, built ${bedStats.max.toFixed(2)} m, ${bedStats.eroded.toFixed(0)} m3 of sand moved`
                                      : ' · erosion needs a discharge';
   }
-  surfNote(`cells ${terrain.cell.toFixed(2)} m · ${(100 * st.wetShare).toFixed(0)}% under water, deepest ${st.deepest.toFixed(2)} m · ${sp}${bedLine}`);
+  const wireLine = surfWireNote('site');
+  surfNote(`cells ${terrain.cell.toFixed(2)} m · ${(100 * st.wetShare).toFixed(0)}% under water, deepest ${st.deepest.toFixed(2)} m · ${sp}${bedLine}${wireLine ? ' · ' + wireLine : ''}`);
 }
 // the scene keeps the terrain (heights in millimetres, null where there is no ground)
 function surfState() {
@@ -1482,7 +1490,7 @@ function surfState() {
 function surfRestore(t) {
   if (!t || !Array.isArray(t.z) || t.nx !== NX || t.ny !== NY || t.z.length !== NX * NY) return false;
   const U = surfUI;
-  U.mesh = null; U.win = null; U.fine = null; U.ov = null; U.placing = false;
+  U.mesh = null; U.win = null; U.shownWin = null; U.wires = null; U.fine = null; U.ov = null; U.placing = false;
   U.name = t.name || 'surface'; U.level = +t.level || 0; U.levelUp = t.levelUp == null ? null : +t.levelUp; U.discharge = +t.discharge || 0;
   U.inflow = Array.isArray(t.inflow) ? [+t.inflow[0], +t.inflow[1]] : null;
   U.manning = t.manning == null ? TERRAIN_MANNING : Math.max(0, +t.manning);
