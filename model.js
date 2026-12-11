@@ -200,6 +200,7 @@ function terrainGround(i, j) {
 // Not here: sand in suspension (fine sand in fast water travels further than bedload takes it), grain
 // sorting, ground that cannot erode (a quay wall is eroded like a bank), a supply other than capacity.
 const BED_S = 2.65, BED_POROSITY = 0.4, BED_THETA_C = 0.047, BED_SLOPE = 1.5, BED_REPOSE = Math.tan(32 * Math.PI / 180), BED_STEP_MAX = 0.01;
+const BED_HOT_SHARE = 0.02;      // the share of cells, the fastest-changing ones, that are held to BED_STEP_MAX by cutting their fluxes and not by slowing the whole bed
 // Sand does not settle into water shallower than this. Under a water surface that cannot rise, a cell that
 // fills to the surface goes dry, a dry cell cannot be cut again, and the river is squeezed into what is
 // left: at an inflow the margins silted up one by one and the whole discharge ran through two jets at
@@ -249,30 +250,46 @@ function terrainBedStep() {
   for (const f of M.bOut) { const c = f[3], q = qb[c]; if (f[1]) fx[f[0]] = -f[2] * q; else fy[f[0]] = -f[2] * q; qOut += q * cell; }
   // the bed's change this step, held to BED_STEP_MAX
   const dtReal = MAC_ADV * cell / k, a0 = dtReal * (T.morfac > 0 ? T.morfac : 1) / ((1 - BED_POROSITY) * cell);
-  let worst = 0;
+  // The step is sized by the cells that change fastest, but not by the very fastest: one hot spot (a thin
+  // inflow, a jet past a pier) used to set the pace of the whole bed, down to no speed-up at all on the
+  // tributary test. It is sized so that all but the fastest BED_HOT_SHARE of the cells stay within
+  // BED_STEP_MAX, and those few have their fluxes cut to fit, below.
+  if (!T.divs || T.divs.length !== NX * NY) T.divs = new Float32Array(NX * NY);
+  const divs = T.divs; let nd = 0;
   for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) {
     const c = IX(i, j); if (!act[c]) continue;
-    const div = fx[c] - fx[c - 1] + fy[c] - fy[c - W]; if (Math.abs(div) > worst) worst = Math.abs(div);
+    divs[nd++] = Math.abs(fx[c] - fx[c - 1] + fy[c] - fy[c - W]);
   }
+  const sorted = divs.subarray(0, nd).sort(), worst = nd ? sorted[Math.min(nd - 1, Math.floor(nd * (1 - BED_HOT_SHARE)))] : 0;
   const a = worst * a0 > BED_STEP_MAX ? BED_STEP_MAX / worst : a0;
-  // room: a cell about to take more sand than brings its water down to BED_MIN_DEPTH has what comes in to it cut
-  // to what fits. A face's flux is one cell's loss and the next one's gain, so cutting it keeps the sand.
+  // room: a cell about to take more sand than brings its water down to BED_MIN_DEPTH, or more than BED_STEP_MAX
+  // in one step, has what comes in to it cut to what fits, and a cell about to lose more than BED_STEP_MAX has
+  // what leaves it cut the same way. A face's flux is one cell's loss and the next one's gain, so cutting it keeps the sand.
   // (Cutting what goes into a full cell leaves more in the cell upstream of it, which may then be full itself:
-  // repeated until every cell fits, or eight times.)
+  // repeated until every cell fits, or sixteen times.)
   if (!T.room || T.room.length !== SIZE) T.room = new Float32Array(SIZE);
-  const room = T.room; let cut = false;
-  for (let pass = 0; pass < 8; pass++) {
+  if (!T.hold || T.hold.length !== SIZE) T.hold = new Float32Array(SIZE);
+  const room = T.room, hold = T.hold; let cut = false;
+  for (let pass = 0; pass < 16; pass++) {
     let tight = false;
     for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) {
-      const c = IX(i, j); room[c] = 1; if (!act[c]) continue;
-      const gain = -a * (fx[c] - fx[c - 1] + fy[c] - fy[c - W]); if (gain <= 1e-9) continue;
-      const space = Math.max(0, terrainLevel(i) - terrainGround(i, j) - BED_MIN_DEPTH);
+      const c = IX(i, j); room[c] = 1; hold[c] = 1; if (!act[c]) continue;
+      const gain = -a * (fx[c] - fx[c - 1] + fy[c] - fy[c - W]);
+      if (gain < -BED_STEP_MAX - 1e-9) { hold[c] = BED_STEP_MAX / -gain; tight = true; continue; }
+      if (gain <= 1e-9) continue;
+      const space = Math.min(BED_STEP_MAX, Math.max(0, terrainLevel(i) - terrainGround(i, j) - BED_MIN_DEPTH));
       if (gain > space + 1e-9) { room[c] = space / gain; tight = true; }
     }
     if (!tight) break;
     cut = true;
-    for (let j = 1; j <= NY; j++) for (let i = 0; i <= NX; i++) { const c = IX(i, j); if (fx[c] > 0) { if (i < NX) fx[c] *= room[c + 1]; } else if (fx[c] < 0 && i >= 1) fx[c] *= room[c]; }
-    for (let j = 0; j <= NY; j++) for (let i = 1; i <= NX; i++) { const c = IX(i, j); if (fy[c] > 0) { if (j < NY) fy[c] *= room[c + W]; } else if (fy[c] < 0 && j >= 1) fy[c] *= room[c]; }
+    // a face's flux goes into one cell and out of the other: it is cut by the fuller cell's room and the
+    // emptying cell's hold
+    for (let j = 1; j <= NY; j++) for (let i = 0; i <= NX; i++) { const c = IX(i, j);
+      if (fx[c] > 0) fx[c] *= (i < NX ? room[c + 1] : 1) * (i >= 1 ? hold[c] : 1);
+      else if (fx[c] < 0) fx[c] *= (i >= 1 ? room[c] : 1) * (i < NX ? hold[c + 1] : 1); }
+    for (let j = 0; j <= NY; j++) for (let i = 1; i <= NX; i++) { const c = IX(i, j);
+      if (fy[c] > 0) fy[c] *= (j < NY ? room[c + W] : 1) * (j >= 1 ? hold[c] : 1);
+      else if (fy[c] < 0) fy[c] *= (j >= 1 ? room[c] : 1) * (j < NY ? hold[c + W] : 1); }
   }
   if (cut) {
     qIn = 0; qOut = 0;
