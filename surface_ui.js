@@ -89,7 +89,8 @@ function surfColour(z, lo, hi, out, k) {
   if (!(z === z)) { out[k] = 26; out[k + 1] = 27; out[k + 2] = 34; out[k + 3] = 255; return; }
   let t = hi > lo ? (z - lo) / (hi - lo) : 0.5; t = t < 0 ? 0 : t > 1 ? 1 : t;
   t = t * t * (3 - 2 * t) * 0.35 + t * 0.65;                    // a little more contrast in the middle of the range
-  out[k] = 92 + 136 * t; out[k + 1] = 102 + 128 * t; out[k + 2] = 116 + 116 * t; out[k + 3] = 255;
+  // (the light end stops short of white: object outlines, wave crests and the fastest grains are drawn in white)
+  out[k] = 88 + 114 * t; out[k + 1] = 98 + 108 * t; out[k + 2] = 112 + 100 * t; out[k + 3] = 255;
 }
 // The range of heights a grid shows, without its extremes (the lowest and highest half percent), so one deep
 // hole or one tower does not flatten the rest.
