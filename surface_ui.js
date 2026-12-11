@@ -27,6 +27,34 @@ function surfLoadLib(then) {
   const sc = document.createElement('script'); sc.src = 'surface.js'; sc.onload = then; sc.onerror = () => surfNote('surface.js did not load');
   document.head.appendChild(sc);
 }
+// Read an OBJ file into a mesh: done(error, mesh). The file is read and parsed in a worker, so the page keeps
+// running while a large model comes in (2.5 million triangles took 2.3 s on the page, 2026-12-10). The mesh's
+// arrays are handed over, not copied. Where a worker cannot be had (a page opened from a file, an old browser)
+// the file is read on the page as before.
+function surfReadFile(file, done) {
+  surfLoadLib(() => {
+    const onPage = () => {
+      const rd = new FileReader();
+      rd.onload = () => { let m; try { m = SURFACE.parseOBJ(String(rd.result)); } catch (e) { return done(e); } done(null, m); };
+      rd.onerror = () => done(new Error('the file could not be read'));
+      rd.readAsText(file);
+    };
+    let w = null, url = null;
+    try {
+      const lib = new URL('surface.js', location.href).href;
+      const src = 'importScripts(' + JSON.stringify(lib) + ');\n' +
+        'onmessage = async (e) => { try { const m = SURFACE.parseOBJ(await e.data.text()); const tr = [];\n' +
+        '  for (const g of m.groups) { if (g.tris && g.tris.byteLength) tr.push(g.tris.buffer); if (g.pts && g.pts.byteLength) tr.push(g.pts.buffer); }\n' +
+        '  postMessage({ m }, tr); } catch (err) { postMessage({ error: String((err && err.message) || err) }); } };';
+      url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+      w = new Worker(url);
+    } catch (e) { if (url) URL.revokeObjectURL(url); return onPage(); }
+    const end = () => { w.terminate(); URL.revokeObjectURL(url); };
+    w.onmessage = (e) => { end(); if (e.data && e.data.m) done(null, e.data.m); else done(new Error((e.data && e.data.error) || 'the file could not be read')); };
+    w.onerror = (e) => { if (e && e.preventDefault) e.preventDefault(); end(); onPage(); };
+    w.postMessage(file);
+  });
+}
 // A mesh has been read: show it from above and start placing the window.
 function surfUse(mesh, name) {
   if (!mesh.groups.length) { surfNote('No surface found in that file.'); return false; }

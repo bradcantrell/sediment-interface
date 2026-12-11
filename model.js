@@ -1552,9 +1552,11 @@ registerModel({
         on('surf-file', 'change', function () {
           const file = this.files && this.files[0]; if (!file) return;
           surfNote('reading ' + file.name + ' ...');
-          surfLoadLib(() => { const rd = new FileReader();
-            rd.onload = () => { try { const m = SURFACE.parseOBJ(String(rd.result)); if (surfUse(m, file.name)) { const ns = SURFACE.structures(m).length; surfNote(`${m.counts.triangles.toLocaleString()} triangles, read as ${m.up.toUpperCase()}-up${ns ? ', ' + ns + ' structure' + (ns > 1 ? 's' : '') + ' on the ground' : ''}. Place the window, set the water level, then run on it.`); } } catch (e) { surfNote('That file could not be read: ' + e.message); } };
-            rd.readAsText(file); });
+          surfReadFile(file, (err, m) => {
+            if (err) { surfNote('That file could not be read: ' + err.message); return; }
+            try { if (surfUse(m, file.name)) { const ns = SURFACE.structures(m).length; surfNote(`${m.counts.triangles.toLocaleString()} triangles, read as ${m.up.toUpperCase()}-up${ns ? ', ' + ns + ' structure' + (ns > 1 ? 's' : '') + ' on the ground' : ''}. Place the window, set the water level, then run on it.`); } }
+            catch (e) { surfNote('That file could not be read: ' + e.message); }
+          });
         });
         on('surf-place', 'click', function () { this.blur(); surfPlace(!surfUI.placing); });
         on('surf-apply', 'click', function () { this.blur(); surfApply(); });
