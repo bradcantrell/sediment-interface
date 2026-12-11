@@ -929,14 +929,16 @@ module.exports = function ({ app, S, check }) {
       app.run("surfUse(globalThis.__mesh, 'hump.obj'); surfUI.level = 0; surfUI.discharge = 500; surfUI.erosion = true; surfUI.grain = 0.5; surfUI.morfac = 200; surfApply()");
       for (let q = 0; q < 300; q++) app.run("simTime += DT; model.step()");
       const run = app.run("({ on: terrain.erosion, grain: terrain.grain, has: !!terrain.dz, min: Math.min(...terrain.dz), max: Math.max(...terrain.dz), shown: zShown(shownBedZ(61.5 * cellW, 46.5 * cellH)), z0: terrain.z[60 + NX * 45], dz: terrain.dz[60 + NX * 45], time: bedStats.time })");
-      const saved = JSON.stringify(app.run("captureScene()")), exp = app.run("exportCaseState()");
-      const expZ = exp.terrain.z[60 + NX * 45] / 1000, expHasDz = exp.terrain.dz;
+      const saved = JSON.stringify(app.run("captureScene()")), hasExp = app.run("typeof exportCaseState === 'function'");
+      // the export is the river page's own (site.js); a site without it (the bridge) skips that part
+      const exp = hasExp ? app.run("exportCaseState()") : null;
+      const expZ = exp ? exp.terrain.z[60 + NX * 45] / 1000 : NaN, expHasDz = exp ? exp.terrain.dz : null;
       app.run("surfRemove()"); globalThis.__sc = JSON.parse(saved); app.run("applySavedScene(globalThis.__sc)");
       const back = app.run("({ on: terrain.erosion, dz: terrain.dz ? terrain.dz[60 + NX * 45] : null, morfac: terrain.morfac, ui: surfUI.erosion })");
       app.run("terrainBedReset()"); const reset = app.run("terrain.dz === null");
       app.run("surfRemove()");
       check(run.on && Math.abs(run.grain - 0.0005) < 1e-12 && run.has && run.min < -0.05 && run.max > 0.02 && Math.abs(run.shown - (run.z0 + run.dz)) < 0.02
-            && Math.abs(expZ - (run.z0 + run.dz)) < 0.002 && expHasDz === null
+            && (!hasExp || Math.abs(expZ - (run.z0 + run.dz)) < 0.002) && expHasDz === null
             && back.on && back.ui && Math.abs(back.dz - run.dz) < 0.02 && back.morfac === 200 && reset,      // restoring runs one step, which moves the bed on by up to a centimetre
         "surface: erosion switched on in the panel moves the bed; the 3D view, the export and the saved scene carry the ground as it has become, and reset puts it back",
         `after ${(run.time / 3600).toFixed(1)} h of the bed's time: cut ${(-run.min).toFixed(2)} m, built ${run.max.toFixed(2)} m; on the hump's face the ground went from ${run.z0.toFixed(2)} to ${(run.z0 + run.dz).toFixed(2)} m, shown ${run.shown.toFixed(2)}, exported ${expZ.toFixed(2)}, restored change ${back.dz.toFixed(3)} m`);
