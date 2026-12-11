@@ -420,10 +420,29 @@ function resampleBedGrid(a, ogw, ogh) {
   }
   return out;
 }
-const NX = 160;
-const NY = 90;
-const SIZE = (NX + 2) * (NY + 2);
+// The flow grid. 160 by 90 cells and a one-cell border is the grid everything was built on; a model that
+// can run finer (model.flowGridChanged) may ask for GRID_K times as many cells each way with setFlowGrid().
+// With its border the grid is 162 GRID_K by 92 GRID_K cells, so a cell is exactly 1 / GRID_K of a cell of
+// the first grid. Velocities (u, v) stay in cells of the first grid per unit of time whatever the grid:
+// a speed means the same on every grid, and the grains move as fast on screen.
+let NX = 160;
+let NY = 90;
+let SIZE = (NX + 2) * (NY + 2);
+let GRID_K = 1;
 const IX = (i, j) => i + j * (NX + 2);
+const FLOW_GRIDS = [1, 2, 4];
+function setFlowGrid(k) {
+  k = FLOW_GRIDS.includes(+k) ? +k : 1;
+  if (k === GRID_K) return false;
+  if (k !== 1 && !(model && model.flowGridChanged)) return false;      // the model was written for the first grid
+  const from = GRID_K;
+  GRID_K = k; NX = 162 * k - 2; NY = 92 * k - 2; SIZE = (NX + 2) * (NY + 2);
+  cellW = width / (NX + 2); cellH = height / (NY + 2);
+  u = new Float32Array(SIZE); v = new Float32Array(SIZE); solid = new Uint8Array(SIZE);
+  if (model && model.flowGridChanged) model.flowGridChanged(k, from);
+  solidMaskDirty = true; buildSolidMask();
+  return true;
+}
 
 const DT = 0.08;
 
@@ -837,8 +856,8 @@ function getVelocityAt(px, py) {
   let j = constrain(floor(py / cellH), 0, NY+1);
   let idx = IX(i, j);
   let held = solid[idx] && !passableCell(idx);
-  velOut.vx = held ? 0 : u[idx] * cellW;
-  velOut.vy = held ? 0 : v[idx] * cellH;
+  velOut.vx = held ? 0 : u[idx] * cellW * GRID_K;      // u is in cells of the first grid
+  velOut.vy = held ? 0 : v[idx] * cellH * GRID_K;
   return velOut;
 }
 
@@ -2959,6 +2978,8 @@ function updateTimelineVisibility() {
 //                                     // compare with their thresholds (default 1)
 //     passable                        // null, or a flow-grid array: 1 where water crosses an
 //                                     // obstacle's cell (a spilling dam); grains go through
+//     flowGridChanged(k, from) {}     // the flow grid is now GRID_K = k times as fine (setFlowGrid): size the
+//                                     // model's own arrays again. Without it the model stays on the first grid
 //     objectHeight: { default, min, max, step, label(top), note(top, ob), applies(ob) }
 //                                     // objects have a top (ob.top, in the model's terms); a
 //                                     // slider for it comes up beside the selected object.

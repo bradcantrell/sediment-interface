@@ -975,6 +975,43 @@ module.exports = function ({ app, S, check }) {
         `moved 50 m downstream: solid there ${movedTo[0]}, where it was ${movedTo[1]}; after running again the pier is at cell ${again[0].toFixed(1)}, ${again[1]} objects, ${again[2]} drawn by hand`);
     }
 
+    // 16. the flow grid is a setting (roadmap step 1a, 2026-12-11): twice the cells each way is the same river.
+    //     Speeds are in cells of the first grid on every grid, so a speed, a discharge and a grain's pace on the
+    //     screen do not depend on the grid.
+    {
+      const run = (n) => { for (let q = 0; q < n; q++) app.run("simTime += DT; model.step()"); };
+      const read = () => app.run(`(() => { let s = 0, n = 0, bad = 0;
+        for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) { const c = IX(i, j); if (!isFinite(u[c]) || !isFinite(v[c])) bad++; if (!solid[c]) { s += Math.hypot(u[c], v[c]); n++; } }
+        const col = Math.round(NX / 2); let q = 0; for (let j = 1; j <= NY; j++) { const c = IX(col, j); if (!solid[c]) q += u[c] * (depthGrid ? depthGrid[c] : 1); }
+        const g = getVelocityAt(width / 2, height / 2);
+        return { nx: NX, ny: NY, size: u.length, k: GRID_K, mean: s / n, q: q / GRID_K, bad, px: g.vx, cw: cellW }; })()`);
+      app.run("obstacles = []; friction = 0; fricDirty = true; inflowVel = 2.5; depoGrid.fill(0); solidMaskDirty = true; buildSolidMask(); restartFlow(false)");
+      run(300); const g1 = read();
+      const set2 = app.run("setFlowGrid(2)"); run(300); const g2 = read();
+      check(set2 === true && g2.nx === 322 && g2.ny === 182 && g2.size === 324 * 184 && g2.k === 2 && g2.bad === 0 && Math.abs(g2.cw * 2 - g1.cw) < 1e-9
+            && Math.abs(g2.mean / g1.mean - 1) < 0.02 && Math.abs(g2.q / g1.q - 1) < 0.02 && Math.abs(g2.px / g1.px - 1) < 0.05,
+        "grid: twice the cells each way carries the same river: the same speeds, the same discharge, the grains at the same pace on the screen",
+        `${g1.nx} by ${g1.ny}: mean speed ${g1.mean.toFixed(3)}, discharge ${g1.q.toFixed(1)}, ${g1.px.toFixed(2)} px a unit of time mid-channel; ${g2.nx} by ${g2.ny}: ${g2.mean.toFixed(3)}, ${g2.q.toFixed(1)}, ${g2.px.toFixed(2)}`);
+
+      // a site goes with the grid: a channel 3 m deep between banks, 100 m3/s
+      app.run("setFlowGrid(1)");
+      globalThis.__gz = new Float32Array(160 * 90); for (let j = 0; j < 90; j++) for (let i = 0; i < 160; i++) globalThis.__gz[i + 160 * j] = (j < 20 || j >= 70) ? 2 : -3;
+      app.run("surfUI.mesh = null; surfUI.level = 0; surfUI.levelUp = null; surfUI.discharge = 100; surfUI.inflow = null; surfUI.openings = null; surfUI.erosion = false; surfStart(globalThis.__gz, 2.5)");
+      run(200); const s1 = app.run("(() => { const t = terrainStats(); return { cell: terrain.cell, n: terrain.z.length, wet: t.wetShare, q: t.discharge, mean: t.meanSpeed }; })()");
+      app.run("setFlowGrid(2)"); run(200);
+      const s2 = app.run("(() => { const t = terrainStats(); return { cell: terrain.cell, n: terrain.z.length, wet: t.wetShare, q: t.discharge, mean: t.meanSpeed, bank: terrain.z[5 + NX * 10], bed: terrain.z[5 + NX * 91] }; })()");
+      const saved = JSON.stringify(app.run("captureScene()"));
+      app.run("surfRemove(); setFlowGrid(1)"); const off = app.run("[GRID_K, NX, !!terrain]");
+      globalThis.__sc = JSON.parse(saved); app.run("applySavedScene(globalThis.__sc)");
+      const back = app.run("[GRID_K, NX, !!terrain, terrain ? terrain.z.length : 0]");
+      app.run("surfRemove(); setFlowGrid(1)"); const end = app.run("[GRID_K, NX, NY, u.length, !!terrain]");
+      check(s2.n === 322 * 182 && Math.abs(s2.cell - 2.5 * 160 / 322) < 1e-6 && s2.bank === 2 && s2.bed === -3 && Math.abs(s2.wet - s1.wet) < 0.01 && Math.abs(s2.q - 100) < 0.5 && Math.abs(s2.mean / s1.mean - 1) < 0.03
+            && off[0] === 1 && off[1] === 160 && !off[2] && back[0] === 2 && back[1] === 322 && back[2] && back[3] === 322 * 182 && end[0] === 1 && end[1] === 160 && end[2] === 90 && end[3] === 162 * 92 && !end[4],
+        "grid: a site goes with the grid, at the same size and discharge, and a scene saved on a finer grid opens on it",
+        `site cells ${s1.cell} m then ${s2.cell.toFixed(3)} m; under water ${(100 * s1.wet).toFixed(1)}% then ${(100 * s2.wet).toFixed(1)}%; ${s1.q.toFixed(1)} then ${s2.q.toFixed(1)} m3/s; mean ${s1.mean.toFixed(3)} then ${s2.mean.toFixed(3)} m/s; restored on grid ${back[0]} (${back[1]} cells wide); back to ${end[1]} by ${end[2]}`);
+      app.run("obstacles = []; solidMaskDirty = true; buildSolidMask(); restartFlow(false)");
+    }
+
     // the canvas back to the size it had (the mock's window is the canvas, one sidebar wider than the canvas it gives)
     app.run(`resizeCanvas(${W0} + SIDEBAR_W, ${H0}); windowResized()`);
     const sizeBack = app.run("[width, height]");

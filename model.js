@@ -249,7 +249,7 @@ function terrainBedStep() {
   for (const f of M.bIn) { const c = f[3], q = qb[c]; if (f[1]) fx[f[0]] = f[2] * q; else fy[f[0]] = f[2] * q; qIn += q * cell; }
   for (const f of M.bOut) { const c = f[3], q = qb[c]; if (f[1]) fx[f[0]] = -f[2] * q; else fy[f[0]] = -f[2] * q; qOut += q * cell; }
   // the bed's change this step, held to BED_STEP_MAX
-  const dtReal = MAC_ADV * cell / k, a0 = dtReal * (T.morfac > 0 ? T.morfac : 1) / ((1 - BED_POROSITY) * cell);
+  const dtReal = MAC_ADV * GRID_K * cell / k, a0 = dtReal * (T.morfac > 0 ? T.morfac : 1) / ((1 - BED_POROSITY) * cell);
   // The step is sized by the cells that change fastest, but not by the very fastest: one hot spot (a thin
   // inflow, a jet past a pier) used to set the pace of the whole bed, down to no speed-up at all on the
   // tributary test. It is sized so that all but the fastest BED_HOT_SHARE of the cells stay within
@@ -689,7 +689,7 @@ function macPondStep(qIn) {
   let q = 0;
   for (let f = 0; f < M.weirWidth; f++) { const h = M.level - M.weirFb[f]; if (h > 0) q += Math.pow(h, 1.5); }
   M.qSpill = M.head > 0 ? WEIR_C * q : 0;
-  M.store = Math.max(0, M.store + (qIn - M.qSpill) * MAC_ADV);
+  M.store = Math.max(0, M.store + (qIn - M.qSpill) * MAC_ADV * GRID_K);
   M.level = (M.store + Math.max(0, sed)) / n;
   let low = Infinity;
   for (let f = 0; f < M.weirWidth; f++) if (M.weirFb[f] < low) low = M.weirFb[f];
@@ -766,7 +766,7 @@ function macRebuild() {
   // bed friction on a terrain (Manning), per face
   if (terrain && terrain.manning > 0) {
     if (!M.mnU) { M.mnU = new Float32Array(SIZE); M.mnV = new Float32Array(SIZE); }
-    const G = 9.81 * terrain.manning * terrain.manning * MAC_ADV * terrain.cell, dr = terrain.dref;
+    const G = 9.81 * terrain.manning * terrain.manning * MAC_ADV * GRID_K * terrain.cell, dr = terrain.dref;
     for (let c = 0; c < SIZE; c++) {
       M.mnU[c] = openU[c] ? G / Math.pow(Math.max(TERRAIN_DRY_M, hU[c] * dr), 4 / 3) : 0;
       M.mnV[c] = openV[c] ? G / Math.pow(Math.max(TERRAIN_DRY_M, hV[c] * dr), 4 / 3) : 0;
@@ -1025,7 +1025,7 @@ function macDrag() {
         if (d !== 1) x *= (h === 1 ? d : Math.pow(d, 1 / Math.max(h, 0.05)));
       }
       if (M.manning) x /= 1 + M.mnU[c] * Math.abs(x);
-      uF[c] = x / (1 + K_OPEN * Math.abs(x) * MAC_ADV / Math.max(1, bU[c]));
+      uF[c] = x / (1 + K_OPEN * Math.abs(x) * MAC_ADV * GRID_K / Math.max(1, bU[c]));
     }
   }
   for (let j = 1; j < NY; j++) {
@@ -1040,7 +1040,7 @@ function macDrag() {
         if (d !== 1) x *= (h === 1 ? d : Math.pow(d, 1 / Math.max(h, 0.05)));
       }
       if (M.manning) x /= 1 + M.mnV[c] * Math.abs(x);
-      vF[c] = x / (1 + K_OPEN * Math.abs(x) * MAC_ADV / Math.max(1, bV[c]));
+      vF[c] = x / (1 + K_OPEN * Math.abs(x) * MAC_ADV * GRID_K / Math.max(1, bV[c]));
     }
   }
 }
@@ -1078,14 +1078,16 @@ function velocityStep() {
     for (let c = 0; c < SIZE; c++) { if (!openU[c]) uF[c] = 0; if (!openV[c]) vF[c] = 0; }
   }
 
-  // Advection: each open face takes the value found where its water was one step ago.
+  // Advection: each open face takes the value found where its water was one step ago. Speeds are in cells of
+  // the first grid (index.html, GRID_K), so on a finer grid the water travels GRID_K times as many cells.
+  const ADV = MAC_ADV * GRID_K;
   for (let j = 1; j <= NY; j++) {
     for (let i = 1; i <= NX; i++) {
       let c = IX(i, j);
       if (!openU[c]) { uN[c] = 0; continue; }
       let ip = Math.min(i + 1, NX);
       let vc = 0.25 * (vF[c-W] + vF[c] + vF[IX(ip, j-1)] + vF[IX(ip, j)]);
-      let b = macBacktrace(i + 0.5, j, -MAC_ADV * uF[c], -MAC_ADV * vc);
+      let b = macBacktrace(i + 0.5, j, -ADV * uF[c], -ADV * vc);
       uN[c] = macSampleU(uF, b.x, b.y);
     }
   }
@@ -1094,7 +1096,7 @@ function velocityStep() {
       let c = IX(i, j);
       if (!openV[c]) { vN[c] = 0; continue; }
       let uc = 0.25 * (uF[c-1] + uF[c] + uF[c-1+W] + uF[c+W]);
-      let b = macBacktrace(i, j + 0.5, -MAC_ADV * uc, -MAC_ADV * vF[c]);
+      let b = macBacktrace(i, j + 0.5, -ADV * uc, -ADV * vF[c]);
       vN[c] = macSampleV(vF, b.x, b.y);
     }
   }
@@ -1105,13 +1107,15 @@ function velocityStep() {
   for (let i = 1; i <= NX; i++) { const a = IX(i, 0), b = IX(i, NY); vN[a] = M.kV[a] === 2 ? vF[a] : 0; vN[b] = M.kV[b] === 2 ? vF[b] : 0; }
   for (const f of M.bIn) {
     const c = f[0], n = (c % W) + (c - c % W) / W;          // along the edge: the row on W and E, the column on N and S
-    const sp = f[2] * (M.evenInflow ? 1 : f[6]) * (inflowVel + (noise((f[1] ? (c - c % W) / W : c % W) * 0.15, simTime * 0.3) - 0.5) * 0.3);   // evenInflow: a check lets it in at one speed
+    const sp = f[2] * (M.evenInflow ? 1 : f[6]) * (inflowVel + (noise((f[1] ? (c - c % W) / W : c % W) / GRID_K * 0.15, simTime * 0.3) - 0.5) * 0.3);   // evenInflow: a check lets it in at one speed
     if (f[1]) uN[c] = sp; else vN[c] = sp;
   }
   // Diffusion, one explicit step (DT * VISC * NX * NY, about 0.06, well inside the explicit
   // limit of 0.25). A closed neighbour stands in the face's own value, so walls are free-slip;
   // their drag is K_OPEN's.
-  const a = DT * VISC * NX * NY;
+  // (On a finer grid the same viscosity is a larger number here, past the limit at four times the cells each
+  // way: it is held at 0.2, so the finest grid smooths a little less than its viscosity asks.)
+  const a = Math.min(0.2, DT * VISC * NX * NY);
   for (let j = 1; j <= NY; j++) {
     for (let i = 1; i <= NX; i++) {
       let c = IX(i, j);
@@ -1206,7 +1210,7 @@ let SPREAD_FRAMES = 60;
 function spread(p) {
   if (!(SPREAD_E > 0) || !(inflowVel > 0)) return 0;
   const hCells = WATER_DEPTH_M / (12.8 / (NX + 2));     // the export's 12.8 m reach over the grid
-  return Math.sqrt(2 * SPREAD_E * hCells * inflowVel * MAC_ADV) * cellW;
+  return Math.sqrt(2 * SPREAD_E * hCells * inflowVel * GRID_K * MAC_ADV) * cellW;
 }
 
 function nearBed(x, y) {
@@ -1367,6 +1371,30 @@ function surfStructures() {
   return n;
 }
 // A terrain goes under the river: the bed drawing becomes the terrain's, the bed editor closes, the run starts again.
+// The flow grid changed (index.html, setFlowGrid): everything sized by it is made again. A site is cut again
+// from its mesh if the model is in memory, and otherwise its heights are carried over cell by cell; what the
+// water has cut and built is carried over the same way.
+let riverGridQuiet = false;            // a restore is about to set the site itself
+function riverCells(a, onx, ony) {
+  const out = new Float32Array(NX * NY);
+  for (let j = 0; j < NY; j++) { const oj = Math.min(ony - 1, Math.floor((j + 0.5) * ony / NY));
+    for (let i = 0; i < NX; i++) out[i + NX * j] = a[Math.min(onx - 1, Math.floor((i + 0.5) * onx / NX)) + onx * oj]; }
+  return out;
+}
+function riverGridChanged(k, from) {
+  const onx = 162 * from - 2, ony = 92 * from - 2, T = terrain, U = surfUI;
+  mac = null; depthGrid = null; depthDirty = true; objSig = null;
+  if (T && !riverGridQuiet) {
+    const dz = T.dz ? riverCells(T.dz, onx, ony) : null;
+    let z, cell = T.cell * onx / NX;
+    if (U.mesh && U.shownWin) { U.fine = SURFACE.heightGrid(U.mesh, U.shownWin, NX * SURF_FINE, NY * SURF_FINE); z = surfCellGrid(U.fine); cell = U.shownWin.length / NX; }
+    else { z = riverCells(T.z, onx, ony); U.fine = null; }
+    terrain = null;                       // the old grid's site is not read again
+    U.dzRestore = dz; surfStart(z, cell);
+  } else if (!T) { restartFlow(false); }
+  if (typeof document !== 'undefined') { const el = document.getElementById('grid-k'); if (el) el.value = String(k); }
+  if (typeof initParticles === 'function' && !T) initParticles(false);
+}
 function surfStart(z, cell) {
   const U = surfUI;
   setTerrain({ z, cell, level: U.level, levelUp: U.levelUp, discharge: U.discharge, inflow: U.inflow, manning: U.manning, openings: U.openings,
@@ -1488,6 +1516,8 @@ function surfState() {
            nx: NX, ny: NY, z: Array.from(terrain.z, v => (v === v ? Math.round(v * 1000) : null)) };
 }
 function surfRestore(t) {
+  // a site saved on another grid brings its grid with it
+  if (t && t.nx !== NX && typeof setFlowGrid === 'function') { const k = (t.nx + 2) / 162; if (FLOW_GRIDS.includes(k) && t.ny === 92 * k - 2) { riverGridQuiet = true; setFlowGrid(k); riverGridQuiet = false; } }
   if (!t || !Array.isArray(t.z) || t.nx !== NX || t.ny !== NY || t.z.length !== NX * NY) return false;
   const U = surfUI;
   U.mesh = null; U.win = null; U.shownWin = null; U.wires = null; U.fine = null; U.ov = null; U.placing = false;
@@ -1551,6 +1581,7 @@ registerModel({
 <div class="ctrl-row"><label>settle prob <span class="val" id="settle-prob-val">0.012</span></label><input type="range" id="settle-prob" min="0.002" max="0.08" value="0.012" step="0.001"></div>
 <div class="ctrl-row"><label>erode thresh <span class="val" id="erosion-thresh-val">1.00</span></label><input type="range" id="erosion-thresh" min="0.2" max="3.0" value="1.0" step="0.01"></div>
 <div class="ctrl-row"><label>erode prob <span class="val" id="erosion-prob-val">0.02</span></label><input type="range" id="erosion-prob" min="0.005" max="0.1" value="0.02" step="0.005"></div>
+<div class="ctrl-row"><label title="How many cells the water is worked out on. A finer grid shows more and runs slower.">grid</label><select id="grid-k" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,255,255,0.8);font:inherit;padding:2px 3px"><option value="1">160 by 90</option><option value="2">322 by 182, slower</option><option value="4">646 by 366, much slower</option></select></div>
 <div class="sect-label">surface <button class="reset-btn" id="surf-remove" style="display:none">remove</button></div>
 <div class="ctrl-toggles"><button id="surf-import" title="A surface modelled in Rhino or Blender, as an OBJ file in metres">import surface (.obj)</button><input type="file" id="surf-file" accept=".obj" style="display:none"></div>
 <div id="surf-panel" style="display:none">
@@ -1573,6 +1604,7 @@ registerModel({
       {
         const el = (id) => document.getElementById(id), on = (id, ev, fn) => { const e = el(id); if (e) e.addEventListener(ev, fn); };
         const num = (id) => { const e = el(id), v = e ? parseFloat(e.value) : NaN; return isFinite(v) ? v : null; };
+        on('grid-k', 'change', function () { this.blur(); setFlowGrid(+this.value); });
         on('surf-import', 'click', function () { this.blur(); const f = el('surf-file'); if (f) { f.value = ''; f.click(); } });
         on('surf-file', 'change', function () {
           const file = this.files && this.files[0]; if (!file) return;
@@ -1717,8 +1749,14 @@ registerModel({
   hud() { surfHud(); },
   key(k) { if (surfUI.placing && k === 'Enter') { surfApply(); return true; } return false; },
   // The terrain is saved with the scene and put back from it.
-  viewState() { const t = surfState(); return t ? { terrain: t } : {}; },
-  applyViewState(v) { if (v && v.terrain) surfRestore(v.terrain); else if (terrain) surfRemove(); },
+  viewState() { const t = surfState(), o = t ? { terrain: t } : {}; if (GRID_K !== 1) o.grid = GRID_K; return o; },
+  applyViewState(v) {
+    const k = v && FLOW_GRIDS.includes(v.grid) ? v.grid : 1;
+    if (k !== GRID_K && !(v && v.terrain)) setFlowGrid(k);          // a site brings its own grid (surfRestore)
+    if (v && v.terrain) surfRestore(v.terrain); else if (terrain) surfRemove();
+    if (k !== GRID_K) setFlowGrid(k);
+  },
+  flowGridChanged: riverGridChanged,
 
   // What only the model knows about the scene.
   scene(st) { st.inflow = inflowVel; },
