@@ -70,7 +70,7 @@ const sibling = (name) => {
   if (want && !fs.existsSync(file)) console.log(`note: the page loads ${name} but there is none next to it`);
   return want && fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
 };
-const modelSrc = sibling("model.js");
+const modelSrc = sibling("surface_ui.js") + "\n;" + sibling("model.js");   // the shared surface tool loads before the model
 const siteSrc = sibling("site.js");
 
 // ---------------------------------------------------------------- defaults from the markup

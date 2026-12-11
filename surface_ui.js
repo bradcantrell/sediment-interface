@@ -1,0 +1,155 @@
+// surface_ui.js: importing a surface onto the page (2026-12-12, moved here from the river's model.js so every
+// model that runs on an imported surface uses the same tool).
+//
+// What is here is what any model needs: reading the file (surface.js, loaded when first needed), the whole model
+// shown from above with the 16:9 site window on it, moving, turning and sizing the window, and the terrain the
+// window gives: the ground's height at every flow cell. What a terrain MEANS is the model's: it keeps its own
+// surfApply(), its controls and what it draws. The model says so with model.surface, all optional:
+//   used()            a new file has been read: reset the model's own settings for a site
+//   windowChanged()   the window was moved, turned or sized on the canvas
+//   lengthScaled(f)   the window's length changed by the factor f
+//   openings()        [{ edge: 'W' | 'E' | 'N' | 'S', a, b, kind: 'in' | 'out' }] to draw on the window's edges
+//                     (metres along the edge; default: the whole left edge, in)
+//   hint              the end of the placing view's help line (what the coloured edges are)
+//   syncControls()    show the settings in the model's controls
+// Loaded by index.html before model.js. It runs in the page's scope and uses the interface's own globals
+// (NX, NY, width, height, paused, drawingContext).
+const SURF_FINE = 3;                      // the display grid, and the cell average, sample each flow cell 3 x 3
+const surfUI = { mesh: null, name: '', win: null, placing: false, wasPaused: true, grab: null,
+                 ov: null, ovCanvas: null, ovLevel: NaN, fine: null, level: 0, frame: 0 };     // a model adds its own fields
+function surfHook(name, arg) {
+  const h = (typeof model !== 'undefined' && model && model.surface) ? model.surface[name] : null;
+  return typeof h === 'function' ? h(arg) : undefined;
+}
+function surfNote(text) { const el = document.getElementById('surf-note'); if (el) el.textContent = text; }
+function surfLoadLib(then) {
+  if (typeof SURFACE !== 'undefined') return then();
+  const sc = document.createElement('script'); sc.src = 'surface.js'; sc.onload = then; sc.onerror = () => surfNote('surface.js did not load');
+  document.head.appendChild(sc);
+}
+// A mesh has been read: show it from above and start placing the window.
+function surfUse(mesh, name) {
+  if (!mesh.groups.length) { surfNote('No surface found in that file.'); return false; }
+  surfUI.mesh = mesh; surfUI.name = name || 'surface';
+  const b = mesh.bounds, fit = SURFACE.fitWindow(mesh);
+  // start with the window inside the model: as long as fits its shorter side
+  const L = Math.min(b.max[0] - b.min[0], (b.max[1] - b.min[1]) * 16 / 9);
+  surfUI.win = { cx: fit.cx, cy: fit.cy, length: L, width: L * 9 / 16, rotation: 0 };
+  // the whole model from above, for placing: up to 480 cells on its longer side
+  const sx = b.max[0] - b.min[0], sy = b.max[1] - b.min[1], n = 480, pnx = sx >= sy ? n : Math.max(8, Math.round(n * sx / sy)), pny = sx >= sy ? Math.max(8, Math.round(n * sy / sx)) : n;
+  surfUI.ov = SURFACE.heightGrid(mesh, { cx: fit.cx, cy: fit.cy, length: sx, width: sy, rotation: 0 }, pnx, pny);
+  surfUI.ov.x0 = b.min[0]; surfUI.ov.y1 = b.max[1]; surfUI.ov.sx = sx; surfUI.ov.sy = sy;
+  // a first water level: the median height, to be set by the user
+  const hs = Array.from(surfUI.ov.z).filter(v => v === v).sort((p, q) => p - q);
+  surfUI.level = hs.length ? Math.round(hs[hs.length >> 1] * 100) / 100 : 0;
+  surfHook('used');                                // the model's own settings for a new site
+  surfUI.ovLevel = NaN; surfUI.fresh = true;       // a new site: the objects of the scene before it are cleared when it is first run
+  surfPlace(true); surfHook('syncControls');
+  return true;
+}
+function surfPlace(on) {
+  if (on && !surfUI.mesh) return;
+  if (on && !surfUI.placing) { surfUI.wasPaused = paused; paused = true; }
+  if (!on && surfUI.placing) paused = surfUI.wasPaused;
+  surfUI.placing = on; surfUI.grab = null;
+}
+// height colours: water by depth under the level, land by height over it, nothing where the model has none
+function surfColour(z, level, out, k) {
+  if (!(z === z)) { out[k] = 26; out[k + 1] = 27; out[k + 2] = 34; out[k + 3] = 255; return; }
+  if (z < level) { const t = Math.min(1, (level - z) / 6); out[k] = 22 - 10 * t; out[k + 1] = 150 - 95 * t; out[k + 2] = 215 - 95 * t; }
+  else { const t = Math.min(1, (z - level) / 3); out[k] = 122 + 110 * t; out[k + 1] = 108 + 95 * t; out[k + 2] = 78 + 70 * t; }
+  out[k + 3] = 255;
+}
+function surfImage(canvas, grid, level) {
+  canvas.width = grid.nx; canvas.height = grid.ny;
+  const g = canvas.getContext('2d'), im = g.createImageData(grid.nx, grid.ny);
+  for (let q = 0; q < grid.z.length; q++) surfColour(grid.z[q], level, im.data, q * 4);
+  g.putImageData(im, 0, 0);
+}
+// model metres <-> canvas, in the placing view
+function surfView() {
+  const o = surfUI.ov, s = 0.92 * Math.min(width / o.sx, height / o.sy);
+  return { s, ox: (width - o.sx * s) / 2, oy: (height - o.sy * s) / 2 };
+}
+function surfToCanvas(x, y) { const o = surfUI.ov, v = surfView(); return [v.ox + (x - o.x0) * v.s, v.oy + (o.y1 - y) * v.s]; }
+function surfToModel(X, Y) { const o = surfUI.ov, v = surfView(); return [o.x0 + (X - v.ox) / v.s, o.y1 - (Y - v.oy) / v.s]; }
+// the window's corners and handles, in model metres: [NW, NE, SE, SW] as the grid has them, and the turn handle
+function surfCorners(w) {
+  const c = Math.cos(w.rotation), sn = Math.sin(w.rotation), P = (u, v) => [w.cx + u * c - v * sn, w.cy + u * sn + v * c], L = w.length / 2, W = w.width / 2;
+  return { nw: P(-L, W), ne: P(L, W), se: P(L, -W), sw: P(-L, -W), turn: P(L + 0.12 * w.length, 0), out: P(L, 0), inn: P(-L, 0) };
+}
+function surfDrawPlacing() {
+  const U = surfUI, o = U.ov, g = drawingContext, v = surfView();
+  if (!U.ovCanvas) U.ovCanvas = document.createElement('canvas');
+  if (U.ovLevel !== U.level) { surfImage(U.ovCanvas, o, U.level); U.ovLevel = U.level; }
+  g.save();
+  g.fillStyle = 'rgb(8,8,16)'; g.fillRect(0, 0, width, height);
+  g.imageSmoothingEnabled = true; g.drawImage(U.ovCanvas, v.ox, v.oy, o.sx * v.s, o.sy * v.s);
+  const k = surfCorners(U.win), C = (p) => surfToCanvas(p[0], p[1]);
+  const nw = C(k.nw), ne = C(k.ne), se = C(k.se), sw = C(k.sw), tn = C(k.turn), ot = C(k.out), inn = C(k.inn);
+  g.lineJoin = 'round'; g.lineWidth = 1.5; g.strokeStyle = 'rgba(255,255,255,0.9)'; g.fillStyle = 'rgba(255,255,255,0.06)';
+  g.beginPath(); g.moveTo(nw[0], nw[1]); g.lineTo(ne[0], ne[1]); g.lineTo(se[0], se[1]); g.lineTo(sw[0], sw[1]); g.closePath(); g.fill(); g.stroke();
+  // the openings: an inflow bright blue with an arrow in, an outflow amber with an arrow out
+  const cell = U.win.length / NX, lerp = (p, q, t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+  const ends = { W: [nw, sw, U.win.width], E: [ne, se, U.win.width], N: [nw, ne, U.win.length], S: [sw, se, U.win.length] };
+  const ctr = [(nw[0] + se[0]) / 2, (nw[1] + se[1]) / 2];
+  for (const o of (surfHook('openings') || [{ edge: 'W', a: null, b: null, kind: 'in' }])) {
+    const [p0, p1, len] = ends[o.edge], a = o.a == null ? 0 : Math.max(0, Math.min(1, Math.min(o.a, o.b == null ? len : o.b) / len)), b = o.b == null ? 1 : Math.max(0, Math.min(1, Math.max(o.a == null ? 0 : o.a, o.b) / len));
+    if (b <= a) continue;
+    const ea = lerp(p0, p1, a), eb = lerp(p0, p1, b), mid = lerp(ea, eb, 0.5), col = o.kind === 'out' ? 'rgba(255,190,90,0.95)' : 'rgba(120,220,255,0.95)';
+    g.lineWidth = 4; g.strokeStyle = col; g.beginPath(); g.moveTo(ea[0], ea[1]); g.lineTo(eb[0], eb[1]); g.stroke();
+    // the arrow: across the edge, toward the middle of the window for an inflow, away from it for an outflow
+    let nx2 = -(eb[1] - ea[1]), ny2 = eb[0] - ea[0]; const nl = Math.hypot(nx2, ny2) || 1; nx2 /= nl; ny2 /= nl;
+    if ((ctr[0] - mid[0]) * nx2 + (ctr[1] - mid[1]) * ny2 < 0) { nx2 = -nx2; ny2 = -ny2; }
+    const al = 26, t0 = o.kind === 'out' ? lerp(mid, [mid[0] + nx2, mid[1] + ny2], -6) : lerp(mid, [mid[0] + nx2, mid[1] + ny2], 6), dir = o.kind === 'out' ? -1 : 1;
+    const t1 = [t0[0] + dir * nx2 * al, t0[1] + dir * ny2 * al];
+    g.lineWidth = 2; g.beginPath(); g.moveTo(t0[0], t0[1]); g.lineTo(t1[0], t1[1]); g.stroke();
+    g.fillStyle = col; g.beginPath(); g.moveTo(t1[0] + dir * nx2 * 8, t1[1] + dir * ny2 * 8); g.lineTo(t1[0] - ny2 * 5, t1[1] + nx2 * 5); g.lineTo(t1[0] + ny2 * 5, t1[1] - nx2 * 5); g.fill();
+  }
+  // handles: the turn handle on a stalk, the corners
+  g.strokeStyle = 'rgba(255,255,255,0.7)'; g.lineWidth = 1; g.beginPath(); g.moveTo(ot[0], ot[1]); g.lineTo(tn[0], tn[1]); g.stroke();
+  g.fillStyle = 'rgb(255,190,90)'; g.beginPath(); g.arc(tn[0], tn[1], 7, 0, 2 * Math.PI); g.fill();
+  g.fillStyle = 'rgb(255,255,255)'; for (const q of [nw, ne, se, sw]) g.fillRect(q[0] - 4, q[1] - 4, 8, 8);
+  g.font = "12px 'Courier New', monospace"; g.fillStyle = 'rgba(255,255,255,0.9)'; g.textBaseline = 'top';
+  g.fillText(`${U.name}  ·  site ${U.win.length.toFixed(0)} x ${U.win.width.toFixed(0)} m  ·  cells ${cell.toFixed(2)} m  ·  water level ${U.level.toFixed(3)} m`, 14, 12);
+  g.fillStyle = 'rgba(255,255,255,0.6)';
+  g.fillText('drag inside the window to move it, the round handle to turn it, a corner to resize; ' + ((typeof model !== 'undefined' && model && model.surface && model.surface.hint) || 'water comes in at the blue edge'), 14, 30);
+  g.restore();
+}
+function surfPointer(phase, X, Y) {
+  const U = surfUI, w = U.win, k = surfCorners(w), d = (p) => { const q = surfToCanvas(p[0], p[1]); return Math.hypot(q[0] - X, q[1] - Y); };
+  const [mx, my] = surfToModel(X, Y);
+  if (phase === 'press') {
+    U.grab = null;
+    if (d(k.turn) < 14) U.grab = { kind: 'turn' };
+    else if ([k.nw, k.ne, k.se, k.sw].some(p => d(p) < 12)) U.grab = { kind: 'size' };
+    else {
+      const c = Math.cos(w.rotation), sn = Math.sin(w.rotation), u = (mx - w.cx) * c + (my - w.cy) * sn, vv = -(mx - w.cx) * sn + (my - w.cy) * c;
+      if (Math.abs(u) <= w.length / 2 && Math.abs(vv) <= w.width / 2) U.grab = { kind: 'move', dx: mx - w.cx, dy: my - w.cy };
+    }
+    return true;
+  }
+  if (!U.grab) return true;
+  if (U.grab.kind === 'move') { w.cx = mx - U.grab.dx; w.cy = my - U.grab.dy; }
+  else if (U.grab.kind === 'turn') w.rotation = Math.atan2(my - w.cy, mx - w.cx);
+  else { const r = Math.hypot(mx - w.cx, my - w.cy), diag = Math.hypot(1, 9 / 16) / 2; surfSetLength(Math.max(8, r / diag)); }
+  surfHook('windowChanged'); surfHook('syncControls');
+  return true;
+}
+function surfSetLength(L) {
+  const w = surfUI.win; if (!w || !(L > 0)) return;
+  const f = L / w.length; w.length = L; w.width = L * 9 / 16;
+  surfHook('lengthScaled', f);                         // what the model measures along the window's edges stretches with it
+}
+// The terrain from the ground inside the window: each flow cell the mean of its 3 x 3 samples (a creek
+// narrower than a cell then reads as shallower ground rather than as scattered cells or nothing), dry
+// where most of them have no ground. The fine grid is kept for drawing.
+function surfCellGrid(fine) {
+  const z = new Float32Array(NX * NY), F = SURF_FINE;
+  for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) {
+    let sum = 0, n = 0;
+    for (let b = 0; b < F; b++) for (let a = 0; a < F; a++) { const q = fine.z[(i * F + a) + fine.nx * (j * F + b)]; if (q === q) { sum += q; n++; } }
+    z[i + NX * j] = n * 2 > F * F ? sum / n : NaN;
+  }
+  return z;
+}
