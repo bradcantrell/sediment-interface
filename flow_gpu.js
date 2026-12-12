@@ -231,11 +231,10 @@ fn res(i: u32, j: u32) -> f32 {
     }
 
     // b and the pressure to start from (null: from zero, or from the last solve's with keep), then iterations
-    async function solve(b, p0, iterations, keep) {
+    // the passes of one solve, into an encoder: the right-hand side is in the fine level's gRhs, the pressure it
+    // starts from and ends with in gP, and the largest residual left goes to gSc[3]
+    function encode(enc, iterations) {
       const F = L[0];
-      device.queue.writeBuffer(F.gRhs, 0, f32(b));
-      if (p0) device.queue.writeBuffer(F.gP, 0, f32(p0)); else if (!keep) device.queue.writeBuffer(F.gP, 0, new Float32Array(nFine));
-      const enc = device.createCommandEncoder();
       const run = (list) => { const ps = enc.beginComputePass(); for (const p of list) { ps.setPipeline(p.pipe); ps.setBindGroup(0, p.group); ps.dispatchWorkgroups(p.gx, p.gy); } ps.end(); };
       run(F.start);
       for (let it = 0; it < iterations; it++) {
@@ -244,6 +243,13 @@ fn res(i: u32, j: u32) -> f32 {
         run(F.cycle); run(F.afterCycle);
       }
       run(F.resid);
+    }
+    async function solve(b, p0, iterations, keep) {
+      const F = L[0];
+      device.queue.writeBuffer(F.gRhs, 0, f32(b));
+      if (p0) device.queue.writeBuffer(F.gP, 0, f32(p0)); else if (!keep) device.queue.writeBuffer(F.gP, 0, new Float32Array(nFine));
+      const enc = device.createCommandEncoder();
+      encode(enc, iterations);
       enc.copyBufferToBuffer(F.gP, 0, readBuf, 0, nFine * 4); enc.copyBufferToBuffer(F.gSc, 0, scRead, 0, 32);
       device.queue.submit([enc.finish()]);
       await Promise.all([readBuf.mapAsync(GPUMapMode.READ), scRead.mapAsync(GPUMapMode.READ)]);
@@ -251,8 +257,238 @@ fn res(i: u32, j: u32) -> f32 {
       readBuf.unmap(); scRead.unmap();
       return { p, residual: sc[3], passes: F.start.length + iterations * (F.iter.length + F.cycle.length + F.afterCycle.length) + F.resid.length };
     }
-    return { setLevels, solve };
+    return { setLevels, solve, encode, fine: () => L[0] };
   }
-  return { buildLevels, create };
+
+  // ── The whole flow step ──
+  //   const G = FLOWGPU.createStep(device)
+  //   G.setGrid(nx, ny)
+  //   G.setFields({ FU, FV, dist, levels })      // when the mask, the depth or the friction changes
+  //   G.setFaces(uF, vF, p)                      // the state to start from (p may be null)
+  //   const out = await G.step({ adv, visc, bnd, iterations })      // { uF, vF, residual }
+  //
+  // It is model.js's velocityStep() pass for pass: advection of the faces by a walk back along the flow that
+  // stops at walls, the edges' speeds, one explicit step of diffusion, the drags, the pressure solve above and
+  // the projection. FU and FV hold what the river knows of each face, six numbers a face: open (1 or 0), the
+  // kind of a boundary face (0 closed, 1 inflow, 2 outflow), the depth there, and the three drags as the
+  // factors the step applies (the painted friction's, Manning's, the walls'). dist is the distance in cells to
+  // the nearest blocking cell. bnd is this frame's speed on every boundary face: the west column's by row, the
+  // east column's, the north row's by column, the south row's.
+  const STEP_HEAD = `
+struct SP { nx: u32, ny: u32, w: u32, pad: u32, adv: f32, visc: f32, p0: f32, p1: f32 }
+@group(0) @binding(0) var<uniform> P: SP;
+@group(0) @binding(1) var<storage, read> FU: array<f32>;
+@group(0) @binding(2) var<storage, read> FV: array<f32>;
+fn openU(c: u32) -> bool { return FU[c * 6u] > 0.5; }
+fn openV(c: u32) -> bool { return FV[c * 6u] > 0.5; }
+`;
+  const STEP_SRC = {
+    advect: STEP_HEAD + `
+@group(0) @binding(3) var<storage, read> DIST: array<f32>;
+@group(0) @binding(4) var<storage, read> UF: array<f32>;
+@group(0) @binding(5) var<storage, read> VF: array<f32>;
+@group(0) @binding(6) var<storage, read_write> UN: array<f32>;
+@group(0) @binding(7) var<storage, read_write> VN: array<f32>;
+@group(0) @binding(8) var<storage, read> BND: array<f32>;
+fn ix(i: u32, j: u32) -> u32 { return i + j * P.w; }
+fn sampleU(x: f32, y: f32) -> f32 {
+  let nx = f32(P.nx); let ny = f32(P.ny);
+  let fx = min(nx, max(0.0, x - 0.5)); let fy = min(ny, max(1.0, y));
+  let i0 = min(nx - 1.0, floor(fx)); let j0 = min(ny - 1.0, floor(fy));
+  let sx = fx - i0; let sy = fy - j0; let c = u32(i0) + u32(j0) * P.w;
+  return (1.0 - sx) * (1.0 - sy) * UF[c] + sx * (1.0 - sy) * UF[c + 1u] + (1.0 - sx) * sy * UF[c + P.w] + sx * sy * UF[c + P.w + 1u];
+}
+fn sampleV(x: f32, y: f32) -> f32 {
+  let nx = f32(P.nx); let ny = f32(P.ny);
+  let fx = min(nx, max(1.0, x)); let fy = min(ny, max(0.0, y - 0.5));
+  let i0 = min(nx - 1.0, floor(fx)); let j0 = min(ny - 1.0, floor(fy));
+  let sx = fx - i0; let sy = fy - j0; let c = u32(i0) + u32(j0) * P.w;
+  return (1.0 - sx) * (1.0 - sy) * VF[c] + sx * (1.0 - sy) * VF[c + 1u] + (1.0 - sx) * sy * VF[c + P.w] + sx * sy * VF[c + P.w + 1u];
+}
+fn distAt(x: f32, y: f32) -> f32 {
+  let i = min(f32(P.nx), max(1.0, floor(x + 0.5))); let j = min(f32(P.ny), max(1.0, floor(y + 0.5)));
+  return DIST[u32(i) + u32(j) * P.w];
+}
+// where the water now at (x, y) came from, moving back by (dx, dy): walked in steps no longer than the distance
+// to the nearest blocking cell allows, stopping at the last point before one (model.js, macBacktrace)
+fn backtrace(x0: f32, y0: f32, dx: f32, dy: f32) -> vec2<f32> {
+  var x = x0; var y = y0; var t = 0.0;
+  let L = max(abs(dx), abs(dy));
+  let nx = f32(P.nx); let ny = f32(P.ny);
+  for (var n = 0; n < 4096 && t < 1.0 && L > 1e-9; n++) {
+    let d = distAt(x, y);
+    var s = 0.5; if (d >= 2.0) { s = d - 1.01; }
+    let f = min(1.0 - t, s / L);
+    var qx = x + f * dx; var qy = y + f * dy;
+    if (qx < 0.5 || qx > nx + 0.5 || qy < 0.5 || qy > ny + 0.5) {
+      qx = min(nx + 0.5, max(0.5, qx)); qy = min(ny + 0.5, max(0.5, qy));
+      if (distAt(qx, qy) > 0.0) { x = qx; y = qy; }
+      break;
+    }
+    if (DIST[u32(floor(qx + 0.5)) + u32(floor(qy + 0.5)) * P.w] == 0.0) { break; }
+    x = qx; y = qy; t += f;
+  }
+  return vec2<f32>(x, y);
+}
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  let i = g.x; let j = g.y;
+  if (i > P.nx || j > P.ny) { return; }
+  let c = ix(i, j); let W = P.w; let ny2 = P.ny + 2u;
+  // the face on the east side of cell (i, j)
+  if (j >= 1u) {
+    var un = 0.0; let kind = FU[c * 6u + 1u];
+    if (i == 0u) { if (kind == 2.0) { un = UF[c]; } }
+    else if (openU(c)) {
+      let ip = min(i + 1u, P.nx);
+      let vc = 0.25 * (VF[c - W] + VF[c] + VF[ix(ip, j - 1u)] + VF[ix(ip, j)]);
+      let b = backtrace(f32(i) + 0.5, f32(j), -P.adv * UF[c], -P.adv * vc);
+      un = sampleU(b.x, b.y);
+    }
+    if (i == P.nx && kind != 2.0) { un = 0.0; }
+    if (kind == 1.0) { if (i == 0u) { un = BND[j]; } else if (i == P.nx) { un = BND[ny2 + j]; } }
+    UN[c] = un;
+  }
+  // the face on the south side
+  if (i >= 1u) {
+    var vn = 0.0; let kind = FV[c * 6u + 1u];
+    if (j == 0u || j == P.ny) { if (kind == 2.0) { vn = VF[c]; } if (kind == 1.0) { if (j == 0u) { vn = BND[2u * ny2 + i]; } else { vn = BND[2u * ny2 + (P.nx + 2u) + i]; } } }
+    else if (openV(c)) {
+      let uc = 0.25 * (UF[c - 1u] + UF[c] + UF[c - 1u + W] + UF[c + W]);
+      let b = backtrace(f32(i), f32(j) + 0.5, -P.adv * uc, -P.adv * VF[c]);
+      vn = sampleV(b.x, b.y);
+    }
+    VN[c] = vn;
+  }
+}`,
+    // one explicit step of diffusion (a closed neighbour stands in the face's own value), then the drags
+    diffuse: STEP_HEAD + `
+@group(0) @binding(3) var<storage, read> UN: array<f32>;
+@group(0) @binding(4) var<storage, read> VN: array<f32>;
+@group(0) @binding(5) var<storage, read_write> UF: array<f32>;
+@group(0) @binding(6) var<storage, read_write> VF: array<f32>;
+fn drag(x0: f32, f: u32, isU: bool) -> f32 {
+  var x = x0; var fr = 0.0; var mn = 0.0; var ko = 0.0;
+  if (isU) { fr = FU[f * 6u + 3u]; mn = FU[f * 6u + 4u]; ko = FU[f * 6u + 5u]; } else { fr = FV[f * 6u + 3u]; mn = FV[f * 6u + 4u]; ko = FV[f * 6u + 5u]; }
+  x = x * fr; x = x / (1.0 + mn * abs(x));
+  return x / (1.0 + ko * abs(x));
+}
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  let i = g.x; let j = g.y;
+  if (i > P.nx || j > P.ny) { return; }
+  let c = i + j * P.w; let W = P.w; let a = P.visc;
+  if (j >= 1u) {
+    var o = 0.0;
+    if (i == 0u) { o = UN[c]; }
+    else if (openU(c)) {
+      let x = UN[c];
+      var l = x; if (openU(c - 1u)) { l = UN[c - 1u]; }
+      var r = x; if (i < P.nx && openU(c + 1u)) { r = UN[c + 1u]; }
+      var b = x; if (openU(c - W)) { b = UN[c - W]; }
+      var t = x; if (openU(c + W)) { t = UN[c + W]; }
+      o = x + a * (l + r + b + t - 4.0 * x);
+    }
+    if (i == P.nx && FU[c * 6u + 1u] == 1.0) { o = UN[c]; }
+    if (i >= 1u && openU(c)) { o = drag(o, c, true); }
+    UF[c] = o;
+  }
+  if (i >= 1u) {
+    var o = 0.0;
+    if (j == 0u || j == P.ny) { o = VN[c]; }
+    else if (openV(c)) {
+      let x = VN[c];
+      var l = x; if (openV(c - 1u)) { l = VN[c - 1u]; }
+      var r = x; if (openV(c + 1u)) { r = VN[c + 1u]; }
+      var b = x; if (openV(c - W)) { b = VN[c - W]; }
+      var t = x; if (openV(c + W)) { t = VN[c + W]; }
+      o = drag(x + a * (l + r + b + t - 4.0 * x), c, false);
+    }
+    VF[c] = o;
+  }
+}`,
+    // the right-hand side of the pressure system: what each cell of water gains through its faces, turned round
+    rhs: STEP_HEAD + `
+@group(0) @binding(3) var<storage, read> D: array<f32>;
+@group(0) @binding(4) var<storage, read> UF: array<f32>;
+@group(0) @binding(5) var<storage, read> VF: array<f32>;
+@group(0) @binding(6) var<storage, read_write> B: array<f32>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  let i = g.x + 1u; let j = g.y + 1u;
+  if (i > P.nx || j > P.ny) { return; }
+  let c = i + j * P.w; let W = P.w;
+  if (D[c] <= 0.0) { B[c] = 0.0; return; }
+  B[c] = -(FU[c * 6u + 2u] * UF[c] - FU[(c - 1u) * 6u + 2u] * UF[c - 1u] + FV[c * 6u + 2u] * VF[c] - FV[(c - W) * 6u + 2u] * VF[c - W]);
+}`,
+    // the pressure's gradient taken off the faces; an outflow face sees p = 0 half a cell out
+    project: STEP_HEAD + `
+@group(0) @binding(3) var<storage, read_write> UF: array<f32>;
+@group(0) @binding(4) var<storage, read_write> VF: array<f32>;
+@group(0) @binding(5) var<storage, read> PR: array<f32>;
+@compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+  let i = g.x; let j = g.y;
+  if (i > P.nx || j > P.ny) { return; }
+  let c = i + j * P.w; let W = P.w;
+  if (j >= 1u && openU(c)) {
+    let out = FU[c * 6u + 1u] == 2.0;
+    if (i >= 1u && i < P.nx) { UF[c] = UF[c] - (PR[c + 1u] - PR[c]); }
+    else if (i == P.nx && out) { UF[c] = UF[c] + 2.0 * PR[c]; }
+    else if (i == 0u && out) { UF[c] = UF[c] - 2.0 * PR[c + 1u]; }
+  }
+  if (i >= 1u && openV(c)) {
+    let out = FV[c * 6u + 1u] == 2.0;
+    if (j >= 1u && j < P.ny) { VF[c] = VF[c] - (PR[c + W] - PR[c]); }
+    else if (j == P.ny && out) { VF[c] = VF[c] + 2.0 * PR[c]; }
+    else if (j == 0u && out) { VF[c] = VF[c] - 2.0 * PR[c + W]; }
+  }
+}`,
+  };
+
+  function createStep(device) {
+    const STORE = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
+    const solver = create(device), pipes = {};
+    for (const k in STEP_SRC) pipes[k] = device.createComputePipeline({ layout: 'auto', compute: { module: device.createShaderModule({ code: STEP_SRC[k] }), entryPoint: 'main' } });
+    let nx = 0, ny = 0, W = 0, n = 0, B = null, groups = null, uni = null, rd = null;
+    const f32 = (a) => (a instanceof Float32Array ? a : Float32Array.from(a));
+    const store = (len) => device.createBuffer({ size: len * 4, usage: STORE });
+    function setGrid(nx_, ny_) {
+      if (B) for (const k in B) B[k].destroy();
+      nx = nx_; ny = ny_; W = nx + 2; n = W * (ny + 2);
+      B = { FU: store(n * 6), FV: store(n * 6), dist: store(n), uF: store(n), vF: store(n), uN: store(n), vN: store(n), bnd: store(2 * (ny + 2) + 2 * (nx + 2)) };
+      uni = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+      if (rd) for (const b of rd) b.destroy();
+      const R = GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST;
+      rd = [device.createBuffer({ size: n * 4, usage: R }), device.createBuffer({ size: n * 4, usage: R }), device.createBuffer({ size: 32, usage: R })];
+      groups = null;
+    }
+    function setFields(F) {
+      device.queue.writeBuffer(B.FU, 0, f32(F.FU)); device.queue.writeBuffer(B.FV, 0, f32(F.FV)); device.queue.writeBuffer(B.dist, 0, f32(F.dist));
+      solver.setLevels(F.levels);
+      const L0 = solver.fine(), bind = (name, bufs) => device.createBindGroup({ layout: pipes[name].getBindGroupLayout(0),
+        entries: [{ binding: 0, resource: { buffer: uni } }, { binding: 1, resource: { buffer: B.FU } }, { binding: 2, resource: { buffer: B.FV } }].concat(bufs.map((b, q) => ({ binding: 3 + q, resource: { buffer: b } }))) });
+      groups = { advect: bind('advect', [B.dist, B.uF, B.vF, B.uN, B.vN, B.bnd]), diffuse: bind('diffuse', [B.uN, B.vN, B.uF, B.vF]),
+                 rhs: bind('rhs', [L0.gD, B.uF, B.vF, L0.gRhs]), project: bind('project', [B.uF, B.vF, L0.gP]) };
+    }
+    function setFaces(uF, vF, p) {
+      device.queue.writeBuffer(B.uF, 0, f32(uF)); device.queue.writeBuffer(B.vF, 0, f32(vF));
+      device.queue.writeBuffer(solver.fine().gP, 0, p ? f32(p) : new Float32Array(n));
+    }
+    // one step; resolves with the faces as they are after it. Only one may be in flight.
+    async function step(o) {
+      const dv = new DataView(new ArrayBuffer(32)); dv.setUint32(0, nx, true); dv.setUint32(4, ny, true); dv.setUint32(8, W, true); dv.setFloat32(16, o.adv, true); dv.setFloat32(20, o.visc, true);
+      device.queue.writeBuffer(uni, 0, dv.buffer); device.queue.writeBuffer(B.bnd, 0, f32(o.bnd));
+      const enc = device.createCommandEncoder(), gx = Math.ceil((nx + 1) / 8), gy = Math.ceil((ny + 1) / 8);
+      const one = (name, x, y) => { const ps = enc.beginComputePass(); ps.setPipeline(pipes[name]); ps.setBindGroup(0, groups[name]); ps.dispatchWorkgroups(x, y); ps.end(); };
+      one('advect', gx, gy); one('diffuse', gx, gy); one('rhs', Math.ceil(nx / 8), Math.ceil(ny / 8));
+      solver.encode(enc, o.iterations);
+      one('project', gx, gy);
+      enc.copyBufferToBuffer(B.uF, 0, rd[0], 0, n * 4); enc.copyBufferToBuffer(B.vF, 0, rd[1], 0, n * 4); enc.copyBufferToBuffer(solver.fine().gSc, 0, rd[2], 0, 32);
+      device.queue.submit([enc.finish()]);
+      await Promise.all(rd.map(b => b.mapAsync(GPUMapMode.READ)));
+      const out = { uF: new Float32Array(rd[0].getMappedRange().slice(0)), vF: new Float32Array(rd[1].getMappedRange().slice(0)), residual: new Float32Array(rd[2].getMappedRange().slice(0))[3] };
+      for (const b of rd) b.unmap();
+      return out;
+    }
+    return { setGrid, setFields, setFaces, step, solver };
+  }
+  return { buildLevels, create, createStep };
 })();
 if (typeof module !== 'undefined') module.exports = FLOWGPU;

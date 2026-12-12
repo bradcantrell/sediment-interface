@@ -1154,6 +1154,38 @@ function macDrag() {
   }
 }
 
+// ── What the flow step on a graphics card is given (flow_gpu.js, createStep) ──
+// The faces as the solver has them after macRebuild(): for each, whether it is open, the kind of a boundary
+// face, the depth there, and the three drags of macDrag() as the factors it applies.
+function macGpuFields() {
+  const M = mac, W = NX + 2, FU = new Float32Array(SIZE * 6), FV = new Float32Array(SIZE * 6);
+  const fric = updateFricDamp(), ko = K_OPEN * MAC_ADV * GRID_K;
+  const damp = (d, h) => (d !== 1 ? (h === 1 ? d : Math.pow(d, 1 / Math.max(h, 0.05))) : 1);
+  for (let j = 0; j <= NY + 1; j++) for (let i = 0; i <= NX + 1; i++) {
+    const c = IX(i, j), a = c * 6;
+    FU[a] = M.openU[c]; FU[a + 1] = M.kU ? M.kU[c] : 0; FU[a + 2] = M.hU[c]; FU[a + 3] = 1;
+    FV[a] = M.openV[c]; FV[a + 1] = M.kV ? M.kV[c] : 0; FV[a + 2] = M.hV[c]; FV[a + 3] = 1;
+    if (fric) {
+      const gjU = Math.min(GH - 1, Math.floor(j * cellH / DEPO_CELL)), giU = Math.min(GW - 1, Math.floor((i + 0.5) * cellW / DEPO_CELL));
+      const gjV = Math.min(GH - 1, Math.floor((j + 0.5) * cellH / DEPO_CELL)), giV = Math.min(GW - 1, Math.floor(i * cellW / DEPO_CELL));
+      FU[a + 3] = damp(fricDampGrid[gjU * GW + giU], M.hU[c]); FV[a + 3] = damp(fricDampGrid[gjV * GW + giV], M.hV[c]);
+    }
+    FU[a + 4] = M.manning ? M.mnU[c] : 0; FV[a + 4] = M.manning ? M.mnV[c] : 0;
+    FU[a + 5] = ko / Math.max(1, M.bU[c]); FV[a + 5] = ko / Math.max(1, M.bV[c]);
+  }
+  return { FU, FV, dist: Float32Array.from(M.dist) };
+}
+// This frame's speed on every inflow face, as velocityStep() sets it: the west column's by row, the east
+// column's, the north row's by column, the south row's.
+function macGpuBnd() {
+  const M = mac, W = NX + 2, out = new Float32Array(2 * (NY + 2) + 2 * (NX + 2));
+  for (const f of M.bIn) {
+    const c = f[0], i = c % W, j = (c - i) / W;
+    const sp = f[2] * (M.evenInflow ? 1 : f[6]) * (inflowVel + (noise((f[1] ? j : i) / GRID_K * 0.15, simTime * 0.3) - 0.5) * 0.3);
+    if (f[1]) out[(i === 0 ? 0 : NY + 2) + j] = sp; else out[2 * (NY + 2) + (j === 0 ? 0 : NX + 2) + i] = sp;
+  }
+  return out;
+}
 function velocityStep() {
   const objChanged = riverObjects();   // a top or a submerged object may have changed the depth
   if (depthDirty) rebuildDepthGrid();
