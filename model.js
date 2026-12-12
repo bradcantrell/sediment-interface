@@ -218,6 +218,18 @@ function bedloadMPM(U, h, n, d) {
   const theta = n * n * U * U / ((BED_S - 1) * d * Math.cbrt(Math.max(h, TERRAIN_DRY_M)));
   return theta > BED_THETA_C ? 8 * Math.pow(theta - BED_THETA_C, 1.5) * Math.sqrt((BED_S - 1) * 9.81 * d * d * d) : 0;
 }
+// The k-th smallest of the first n values of a (0-based), the value a sort would put there, found without
+// sorting (Hoare's selection; it reorders a). The erosion step sorted every cell's change every step to read
+// one value out of it.
+function nthSmallest(a, n, k) {
+  let lo = 0, hi = n - 1;
+  while (lo < hi) {
+    const piv = a[(lo + hi) >> 1]; let i = lo, j = hi;
+    while (i <= j) { while (a[i] < piv) i++; while (a[j] > piv) j--; if (i <= j) { const t = a[i]; a[i] = a[j]; a[j] = t; i++; j--; } }
+    if (k <= j) hi = j; else if (k >= i) lo = i; else break;
+  }
+  return a[k];
+}
 function terrainBedStep() {
   const T = terrain, M = mac;
   if (!T || !T.erosion || !M || !M.built || !(terrainDischarge() > 0)) return;
@@ -225,7 +237,11 @@ function terrainBedStep() {
   if (!T.dz) T.dz = new Float32Array(NX * NY);
   if (!T.qb || T.qb.length !== SIZE) { T.qb = new Float32Array(SIZE); T.fx = new Float32Array(SIZE); T.fy = new Float32Array(SIZE); }
   const { qb, fx, fy, dz } = T, act = M.active, dr = T.dref;
-  const gz = (c) => { const i = c % W, j = (c - i) / W; return terrainGround(i, j); };
+  // the ground as it is now, once for the step (it was worked out again for every face that asked)
+  if (!T.gnd || T.gnd.length !== SIZE) T.gnd = new Float64Array(SIZE);
+  const gnd = T.gnd;
+  for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) gnd[IX(i, j)] = terrainGround(i, j);
+  const gz = (c) => gnd[c];
   // what each flowing cell can carry
   for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) {
     const c = IX(i, j);
@@ -260,7 +276,7 @@ function terrainBedStep() {
     const c = IX(i, j); if (!act[c]) continue;
     divs[nd++] = Math.abs(fx[c] - fx[c - 1] + fy[c] - fy[c - W]);
   }
-  const sorted = divs.subarray(0, nd).sort(), worst = nd ? sorted[Math.min(nd - 1, Math.floor(nd * (1 - BED_HOT_SHARE)))] : 0;
+  const worst = nd ? nthSmallest(divs, nd, Math.min(nd - 1, Math.floor(nd * (1 - BED_HOT_SHARE)))) : 0;
   const a = worst * a0 > BED_STEP_MAX ? BED_STEP_MAX / worst : a0;
   // room: a cell about to take more sand than brings its water down to BED_MIN_DEPTH, or more than BED_STEP_MAX
   // in one step, has what comes in to it cut to what fits, and a cell about to lose more than BED_STEP_MAX has
@@ -268,28 +284,47 @@ function terrainBedStep() {
   // (Cutting what goes into a full cell leaves more in the cell upstream of it, which may then be full itself:
   // repeated until every cell fits, or sixteen times.)
   if (!T.room || T.room.length !== SIZE) T.room = new Float32Array(SIZE);
-  if (!T.hold || T.hold.length !== SIZE) T.hold = new Float32Array(SIZE);
-  const room = T.room, hold = T.hold; let cut = false;
-  for (let pass = 0; pass < 16; pass++) {
-    let tight = false;
-    for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) {
-      const c = IX(i, j); room[c] = 1; hold[c] = 1; if (!act[c]) continue;
+  if (!T.hold || T.hold.length !== SIZE) { T.hold = new Float32Array(SIZE).fill(1); T.room.fill(1); T.todo = new Int32Array(SIZE); T.tight = new Int32Array(SIZE); T.mark = new Uint8Array(SIZE);
+    T.sx = new Int32Array(SIZE); T.sy = new Int32Array(SIZE); T.stampNo = 0; }
+  const room = T.room, hold = T.hold, mark = T.mark; let todo = T.todo, nTodo = 0, cut = false;
+  const tightCells = T.tight;
+  // Only cells whose fluxes changed are looked at again. A cell that fitted and whose faces were not touched
+  // still fits, so after the first pass the work is the few cells next to a cut and not the whole grid
+  // (which, swept sixteen times a step, was most of the erosion step's cost).
+  for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) { const c = IX(i, j); if (act[c]) todo[nTodo++] = c; }
+  for (let pass = 0; pass < 16 && nTodo; pass++) {
+    let nT = 0;
+    for (let q = 0; q < nTodo; q++) {
+      const c = todo[q]; mark[c] = 0;
       const gain = -a * (fx[c] - fx[c - 1] + fy[c] - fy[c - W]);
-      if (gain < -BED_STEP_MAX - 1e-9) { hold[c] = BED_STEP_MAX / -gain; tight = true; continue; }
+      if (gain < -BED_STEP_MAX - 1e-9) { hold[c] = BED_STEP_MAX / -gain; room[c] = 1; tightCells[nT++] = c; continue; }
       if (gain <= 1e-9) continue;
-      const space = Math.min(BED_STEP_MAX, Math.max(0, terrainLevel(i) - terrainGround(i, j) - BED_MIN_DEPTH));
-      if (gain > space + 1e-9) { room[c] = space / gain; tight = true; }
+      const i = c % W, space = Math.min(BED_STEP_MAX, Math.max(0, terrainLevel(i) - gnd[c] - BED_MIN_DEPTH));
+      if (gain > space + 1e-9) { room[c] = space / gain; hold[c] = 1; tightCells[nT++] = c; }
     }
-    if (!tight) break;
-    cut = true;
+    if (!nT) break;
+    cut = true; bedStats.passes = pass + 1;
     // a face's flux goes into one cell and out of the other: it is cut by the fuller cell's room and the
-    // emptying cell's hold
-    for (let j = 1; j <= NY; j++) for (let i = 0; i <= NX; i++) { const c = IX(i, j);
-      if (fx[c] > 0) fx[c] *= (i < NX ? room[c + 1] : 1) * (i >= 1 ? hold[c] : 1);
-      else if (fx[c] < 0) fx[c] *= (i >= 1 ? room[c] : 1) * (i < NX ? hold[c + 1] : 1); }
-    for (let j = 0; j <= NY; j++) for (let i = 1; i <= NX; i++) { const c = IX(i, j);
-      if (fy[c] > 0) fy[c] *= (j < NY ? room[c + W] : 1) * (j >= 1 ? hold[c] : 1);
-      else if (fy[c] < 0) fy[c] *= (j >= 1 ? room[c] : 1) * (j < NY ? hold[c + W] : 1); }
+    // emptying cell's hold. Every factor is from this pass's look, as when the whole grid was swept.
+    nTodo = 0;
+    const again = (c) => { const i = c % W, j = (c - i) / W; if (i >= 1 && i <= NX && j >= 1 && j <= NY && act[c] && !mark[c]) { mark[c] = 1; todo[nTodo++] = c; } };
+    // each of a tight cell's four faces once, with both its cells' factors in one product (as the sweep had it,
+    // to the last bit): face f lies between cell f and the next one east (x) or south (y)
+    const stamp = ++T.stampNo;
+    const faceX = (f) => {
+      if (T.sx[f] === stamp) return; T.sx[f] = stamp;
+      const i = f % W, v = fx[f]; let k = 1;
+      if (v > 0) k = (i < NX ? room[f + 1] : 1) * (i >= 1 ? hold[f] : 1); else if (v < 0) k = (i >= 1 ? room[f] : 1) * (i < NX ? hold[f + 1] : 1);
+      if (k !== 1) { fx[f] = v * k; again(f); again(f + 1); }
+    };
+    const faceY = (f) => {
+      if (T.sy[f] === stamp) return; T.sy[f] = stamp;
+      const j = (f - f % W) / W, v = fy[f]; let k = 1;
+      if (v > 0) k = (j < NY ? room[f + W] : 1) * (j >= 1 ? hold[f] : 1); else if (v < 0) k = (j >= 1 ? room[f] : 1) * (j < NY ? hold[f + W] : 1);
+      if (k !== 1) { fy[f] = v * k; again(f); again(f + W); }
+    };
+    for (let q = 0; q < nT; q++) { const c = tightCells[q]; faceX(c - 1); faceX(c); faceY(c - W); faceY(c); again(c); }
+    for (let q = 0; q < nT; q++) { const c = tightCells[q]; room[c] = 1; hold[c] = 1; }
   }
   if (cut) {
     qIn = 0; qOut = 0;
@@ -1375,6 +1410,31 @@ function surfStructures() {
 // from its mesh if the model is in memory, and otherwise its heights are carried over cell by cell; what the
 // water has cut and built is carried over the same way.
 let riverGridQuiet = false;            // a restore is about to set the site itself
+// The page picks its own grid (Brad 2026-12-11: chosen from the site and the machine, and the user can set it).
+// It times its flow steps. With time to spare it goes one grid finer, and if a grid turns out too slow it
+// comes back and does not try that one again until the scene is another scene (a site run or removed).
+// Machines and scenes differ fivefold at the same grid (roadmap step 1b), so it is measured, not guessed.
+let GRID_FINER_MS = 2.2;             // go finer while a step takes less than this: the next grid costs 4 to 7 times as much
+let GRID_SLOW_MS = 16;               // come back when a step takes more than this (a frame also draws, 6 to 7 ms)
+let gridAuto = false, gridMs = 0, gridFrames = 0, gridCeiling = 4;
+function riverGridAuto(on) {
+  gridAuto = !!on; gridMs = 0; gridFrames = 0; gridCeiling = 4;
+  if (typeof document !== 'undefined') { const el = document.getElementById('grid-k'); if (el) el.value = gridAuto ? 'auto' : String(GRID_K); riverGridLabel(); }
+}
+function riverGridLabel() {
+  if (typeof document === 'undefined') return;
+  const el = document.getElementById('grid-auto-now'); if (el) el.textContent = gridAuto ? `${NX} by ${NY}` : '';
+}
+function riverGridWatch(ms) {
+  if (typeof paused !== 'undefined' && paused) return;
+  gridFrames++;
+  if (gridFrames <= 90) return;                                   // the solver has not settled on a new grid yet
+  gridMs += (ms - gridMs) * (gridFrames === 91 ? 1 : 0.05);
+  if (gridFrames < 180) return;
+  const at = FLOW_GRIDS.indexOf(GRID_K);
+  if (gridMs > GRID_SLOW_MS && at > 0) { gridCeiling = FLOW_GRIDS[at - 1]; gridFrames = 0; setFlowGrid(gridCeiling); }
+  else if (gridMs < GRID_FINER_MS && at < FLOW_GRIDS.length - 1 && FLOW_GRIDS[at + 1] <= gridCeiling) { gridFrames = 0; setFlowGrid(FLOW_GRIDS[at + 1]); }
+}
 function riverCells(a, onx, ony) {
   const out = new Float32Array(NX * NY);
   for (let j = 0; j < NY; j++) { const oj = Math.min(ony - 1, Math.floor((j + 0.5) * ony / NY));
@@ -1392,7 +1452,8 @@ function riverGridChanged(k, from) {
     terrain = null;                       // the old grid's site is not read again
     U.dzRestore = dz; surfStart(z, cell);
   } else if (!T) { restartFlow(false); }
-  if (typeof document !== 'undefined') { const el = document.getElementById('grid-k'); if (el) el.value = String(k); }
+  if (typeof document !== 'undefined') { const el = document.getElementById('grid-k'); if (el) el.value = gridAuto ? 'auto' : String(k); riverGridLabel(); }
+  gridFrames = 0;
   if (typeof initParticles === 'function' && !T) initParticles(false);
 }
 function surfStart(z, cell) {
@@ -1401,6 +1462,7 @@ function surfStart(z, cell) {
                erosion: U.erosion, grain: U.grain / 1000, morfac: U.morfac, dz: U.dzRestore || null });
   U.dzRestore = null;
   model.renderBed = surfRenderBed; model.shownBedZ = terrainShownZ; U.bedSig = '';
+  gridCeiling = 4; gridFrames = 0;       // another scene: the page may try the finer grids again
   model.bedTotal = (z, x, y) => depoZ(x, y);       // the drawn bed is not on the site: the grains feel the deposit only
   // the site has a true shape: the canvas takes the grid's proportions, so its cells are square on the screen
   if (!model.canvasAspect) { model.canvasAspect = (NX + 2) / (NY + 2); if (typeof windowResized === 'function') windowResized(); }
@@ -1581,7 +1643,8 @@ registerModel({
 <div class="ctrl-row"><label>settle prob <span class="val" id="settle-prob-val">0.012</span></label><input type="range" id="settle-prob" min="0.002" max="0.08" value="0.012" step="0.001"></div>
 <div class="ctrl-row"><label>erode thresh <span class="val" id="erosion-thresh-val">1.00</span></label><input type="range" id="erosion-thresh" min="0.2" max="3.0" value="1.0" step="0.01"></div>
 <div class="ctrl-row"><label>erode prob <span class="val" id="erosion-prob-val">0.02</span></label><input type="range" id="erosion-prob" min="0.005" max="0.1" value="0.02" step="0.005"></div>
-<div class="ctrl-row"><label title="How many cells the water is worked out on. A finer grid shows more and runs slower.">grid</label><select id="grid-k" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,255,255,0.8);font:inherit;padding:2px 3px"><option value="1">160 by 90</option><option value="2">322 by 182, slower</option><option value="4">646 by 366, much slower</option></select></div>
+<div class="ctrl-row"><label title="How many cells the water is worked out on. A finer grid shows more and runs slower.">grid</label><select id="grid-k" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,255,255,0.8);font:inherit;padding:2px 3px"><option value="auto">chosen for this machine</option><option value="1">160 by 90</option><option value="2">322 by 182, slower</option><option value="4">646 by 366, much slower</option></select></div>
+<div id="grid-auto-now" style="font-size:9px;color:rgba(255,255,255,0.45);text-align:right;margin:-2px 0 3px"></div>
 <div class="sect-label">surface <button class="reset-btn" id="surf-remove" style="display:none">remove</button></div>
 <div class="ctrl-toggles"><button id="surf-import" title="A surface modelled in Rhino or Blender, as an OBJ file in metres">import surface (.obj)</button><input type="file" id="surf-file" accept=".obj" style="display:none"></div>
 <div id="surf-panel" style="display:none">
@@ -1604,7 +1667,9 @@ registerModel({
       {
         const el = (id) => document.getElementById(id), on = (id, ev, fn) => { const e = el(id); if (e) e.addEventListener(ev, fn); };
         const num = (id) => { const e = el(id), v = e ? parseFloat(e.value) : NaN; return isFinite(v) ? v : null; };
-        on('grid-k', 'change', function () { this.blur(); setFlowGrid(+this.value); });
+        on('grid-k', 'change', function () { this.blur(); const want = this.value; if (want === 'auto') riverGridAuto(true); else { riverGridAuto(false); setFlowGrid(+want); this.value = String(GRID_K); } });
+        // a person's page chooses its own grid from the start; a driven page (a test) stays on the grid it is given
+        if (typeof navigator !== 'undefined' && navigator.webdriver === false && !(typeof process !== 'undefined' && process.versions && process.versions.node)) riverGridAuto(true); else riverGridAuto(false);
         on('surf-import', 'click', function () { this.blur(); const f = el('surf-file'); if (f) { f.value = ''; f.click(); } });
         on('surf-file', 'change', function () {
           const file = this.files && this.files[0]; if (!file) return;
@@ -1664,7 +1729,11 @@ registerModel({
 
   init() { macAlloc(); },
 
-  step() { velocityStep(); },
+  step() {
+    const t0 = (gridAuto && typeof performance !== 'undefined') ? performance.now() : 0;
+    velocityStep();
+    if (gridAuto && typeof performance !== 'undefined') riverGridWatch(performance.now() - t0);
+  },
 
   // R, or the interface found the flow non-finite: start the solver from rest.
   restart() {
@@ -1749,12 +1818,13 @@ registerModel({
   hud() { surfHud(); },
   key(k) { if (surfUI.placing && k === 'Enter') { surfApply(); return true; } return false; },
   // The terrain is saved with the scene and put back from it.
-  viewState() { const t = surfState(), o = t ? { terrain: t } : {}; if (GRID_K !== 1) o.grid = GRID_K; return o; },
+  viewState() { const t = surfState(), o = t ? { terrain: t } : {}; if (GRID_K !== 1) o.grid = GRID_K; o.gridAuto = gridAuto; return o; },
   applyViewState(v) {
     const k = v && FLOW_GRIDS.includes(v.grid) ? v.grid : 1;
     if (k !== GRID_K && !(v && v.terrain)) setFlowGrid(k);          // a site brings its own grid (surfRestore)
     if (v && v.terrain) surfRestore(v.terrain); else if (terrain) surfRemove();
     if (k !== GRID_K) setFlowGrid(k);
+    if (v && typeof v.gridAuto === 'boolean') riverGridAuto(v.gridAuto);      // a scene from before the grid was a setting keeps the page's own choice
   },
   flowGridChanged: riverGridChanged,
 

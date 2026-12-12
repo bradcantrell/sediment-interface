@@ -1009,6 +1009,16 @@ module.exports = function ({ app, S, check }) {
             && off[0] === 1 && off[1] === 160 && !off[2] && back[0] === 2 && back[1] === 322 && back[2] && back[3] === 322 * 182 && end[0] === 1 && end[1] === 160 && end[2] === 90 && end[3] === 162 * 92 && !end[4],
         "grid: a site goes with the grid, at the same size and discharge, and a scene saved on a finer grid opens on it",
         `site cells ${s1.cell} m then ${s2.cell.toFixed(3)} m; under water ${(100 * s1.wet).toFixed(1)}% then ${(100 * s2.wet).toFixed(1)}%; ${s1.q.toFixed(1)} then ${s2.q.toFixed(1)} m3/s; mean ${s1.mean.toFixed(3)} then ${s2.mean.toFixed(3)} m/s; restored on grid ${back[0]} (${back[1]} cells wide); back to ${end[1]} by ${end[2]}`);
+      // the page's own choice: with time to spare it goes one grid finer, a grid found too slow is left and not
+      // tried again until the scene is another one. The step times here are given, not measured.
+      const feed = (ms, n) => app.run(`(() => { const p0 = paused; paused = false; for (let q = 0; q < ${n}; q++) riverGridWatch(${ms}); paused = p0; return [GRID_K, gridCeiling]; })()`);
+      app.run("riverGridAuto(true)");
+      const up = feed(1.0, 200), slow = feed(30, 200), stay = feed(1.0, 400);
+      const saw = app.run("model.viewState().gridAuto");
+      app.run("riverGridAuto(false); setFlowGrid(1)");
+      check(up[0] === 2 && slow[0] === 1 && slow[1] === 1 && stay[0] === 1 && saw === true && app.run("gridAuto") === false && app.run("GRID_K") === 1,
+        "grid: left to choose, the page goes finer while its steps are quick, comes back from a grid that is too slow and does not try it again",
+        `1 ms steps: grid ${up[0]}; 30 ms steps: grid ${slow[0]}, no finer than ${slow[1]} from then on; quick again: still ${stay[0]}`);
       app.run("obstacles = []; solidMaskDirty = true; buildSolidMask(); restartFlow(false)");
     }
 

@@ -64,8 +64,9 @@ describes the layers and the testing rules.
 The flow is worked out on 160 by 90 cells by default. The **grid** box in the sidebar sets it to
 322 by 182 or 646 by 366 (with the one-cell border, exactly two and four times the first grid each
 way). Speeds are kept in cells of the first grid on every grid, so a speed, a discharge and a grain's
-pace on screen are the same on all three, and a scene saved on a finer grid opens on it. The finer
-grids run on the CPU for now: about 8 times slower at 322 by 182 and far slower at 646 by 366. The
+pace on screen are the same on all three, and a scene saved on a finer grid opens on it. Left on **chosen for this machine** the page times its own flow steps: it goes one grid finer while a
+step takes under about 2 ms, and comes back from a grid whose steps take over 16 ms. The finer
+grids run on the CPU for now: about 6 times slower at 322 by 182 and far slower at 646 by 366. The
 coast and the bridge's comparison stay on the first grid.
 
 The exported domain is a channel 12.8 m long and 2.0 m deep, as wide as the canvas is tall at the same scale (5.77 m on a 1280 × 577 canvas). Obstacles, the drawn bed and the deposit keep the positions they have on the page. A drawn bed maps to up to 0.5 m of relief, and the deposit is added on top, carved by `snappyHexMesh` from `constant/triSurface/bed.stl`.
