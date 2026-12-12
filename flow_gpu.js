@@ -264,7 +264,7 @@ fn res(i: u32, j: u32) -> f32 {
   //   const G = FLOWGPU.createStep(device)
   //   G.setGrid(nx, ny)
   //   G.setFields({ FU, FV, dist, levels })      // when the mask, the depth or the friction changes
-  //   G.setFaces(uF, vF, p)                      // the state to start from (p may be null)
+  //   G.setFaces(uF, vF, p)                      // the state to start from (p null: from no pressure; left out: the card's own)
   //   const out = await G.step({ adv, visc, bnd, iterations })      // { uF, vF, residual }
   //
   // It is model.js's velocityStep() pass for pass: advection of the faces by a walk back along the flow that
@@ -469,7 +469,7 @@ fn drag(x0: f32, f: u32, isU: bool) -> f32 {
     }
     function setFaces(uF, vF, p) {
       device.queue.writeBuffer(B.uF, 0, f32(uF)); device.queue.writeBuffer(B.vF, 0, f32(vF));
-      device.queue.writeBuffer(solver.fine().gP, 0, p ? f32(p) : new Float32Array(n));
+      if (p !== undefined) device.queue.writeBuffer(solver.fine().gP, 0, p ? f32(p) : new Float32Array(n));      // left out: the pressure on the card is kept
     }
     // one step; resolves with the faces as they are after it. Only one may be in flight.
     async function step(o) {

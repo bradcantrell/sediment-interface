@@ -69,6 +69,14 @@ step takes under about 2 ms, and comes back from a grid whose steps take over 16
 grids run on the CPU for now: about 6 times slower at 322 by 182 and far slower at 646 by 366. The
 coast and the bridge's comparison stay on the first grid.
 
+On a finer grid, in a browser with WebGPU, the flow step runs on the graphics card (`flow_gpu.js`): the
+same passes as the CPU's step, with the pressure solved by multigrid-preconditioned conjugate gradient.
+The card's faces come back a frame late, which the grains and the bed do not notice. The CPU keeps the
+step on the first grid, while a dam holds a pond, and wherever there is no WebGPU. The box under the grid
+setting says when the card is in use. `dev/gpu/` holds its checks, which need a real browser:
+`solve_check.js` (the solve against the CPU's), `step_check.js` (one step, then sixty, against the
+CPU's) and `page_check.js` (the page itself, on the CPU and on the card).
+
 The exported domain is a channel 12.8 m long and 2.0 m deep, as wide as the canvas is tall at the same scale (5.77 m on a 1280 × 577 canvas). Obstacles, the drawn bed and the deposit keep the positions they have on the page. A drawn bed maps to up to 0.5 m of relief, and the deposit is added on top, carved by `snappyHexMesh` from `constant/triSurface/bed.stl`.
 
 ## License

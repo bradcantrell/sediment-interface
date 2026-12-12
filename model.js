@@ -847,7 +847,7 @@ function macRebuild() {
       Adiag[c] = d;
     }
   }
-  M.nCells = n; M.mg = null;            // the multigrid levels are built from this matrix when a finer grid asks for them
+  M.nCells = n; M.mg = null; M.rebuildNo = (M.rebuildNo || 0) + 1;            // the multigrid levels are built from this matrix when a finer grid asks for them
   for (let k = 0; k < n; k++) {
     let c = cells[k];
     let a = Ax[c-1] * precon[c-1], b = Ay[c-W] * precon[c-W];
@@ -1218,6 +1218,15 @@ function velocityStep() {
   if (rebuilt || written) {
     for (let c = 0; c < SIZE; c++) { if (!openU[c]) uF[c] = 0; if (!openV[c]) vF[c] = 0; }
   }
+  // on a finer grid, with a graphics card: the rest of the step is the card's
+  if (riverGpuActive()) {
+    if (rebuilt) riverGpu.sync = true;
+    // what was written is taken in now: until the card's next faces come back nothing else marks it as seen,
+    // and every frame would find it written again and send the card's step away
+    if (written) { M.uLast.set(u); M.vLast.set(v); }
+    riverGpuStep(written || !riverGpu.wasGpu); riverGpu.wasGpu = true; return;
+  }
+  riverGpu.wasGpu = false;
 
   // Advection: each open face takes the value found where its water was one step ago. Speeds are in cells of
   // the first grid (index.html, GRID_K), so on a finer grid the water travels GRID_K times as many cells.
@@ -1307,6 +1316,11 @@ function velocityStep() {
   for (let j = 1; j < NY; j++)
     for (let i = 1; i <= NX; i++) { let c = IX(i, j); if (openV[c]) vF[c] -= P[c+W] - P[c]; }
 
+  macFinish();
+}
+// The end of a step, the CPU's or the card's: the faces handed to the interface as cell speeds, and the bed moved.
+function macFinish() {
+  const M = mac, W = NX + 2, { uF, vF } = M;
   // To the interface: each cell the mean of its two faces in each direction. A spilling crest
   // carries water, so its cells get a speed too (see model.passable).
   for (let j = 1; j <= NY; j++)
@@ -1319,6 +1333,69 @@ function velocityStep() {
   setBnd(1, u); setBnd(2, v);
   M.uLast.set(u); M.vLast.set(v);
   if (terrain && terrain.erosion) terrainBedStep();
+}
+
+// ── The flow step on a graphics card (flow_gpu.js) ──
+// On a finer grid, where the browser has WebGPU, the step above is run on the card: the same passes, checked
+// against it (dev/gpu/step_check.js). What comes back from a card comes a frame late, so a step is asked for in
+// one frame and its faces are taken in the next: the grains and the bed read speeds one frame old, which they do
+// not notice. Everything that decides what the step is given stays here (objects, depths, ponds, the matrix),
+// and whenever the card cannot be used the CPU step runs as before: a pond behind a dam, no WebGPU, the first
+// grid, a card that failed.
+const riverGpu = { want: false, state: 'off', G: null, nx: 0, ny: 0, rebuildSeen: -1, fricSeen: NaN, sync: true, gen: 0,
+                   pending: false, result: null, iters: 8, ms: 0, steps: 0 };
+function riverGpuWant(on) { riverGpu.want = !!on; if (on && riverGpu.state === 'off') riverGpuInit(); riverGridLabel(); }
+function riverGpuInit() {
+  const g = riverGpu;
+  if (typeof navigator === 'undefined' || !navigator.gpu || typeof document === 'undefined') { g.state = 'none'; return; }
+  g.state = 'starting';
+  const start = async () => {
+    const ad = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    if (!ad) { g.state = 'none'; return; }
+    const dev = await ad.requestDevice();
+    dev.lost.then(() => { g.state = 'failed'; g.pending = false; });
+    dev.addEventListener('uncapturederror', (e) => { console.warn('The graphics card step failed and the CPU took over: ' + e.error.message); g.state = 'failed'; });
+    g.G = FLOWGPU.createStep(dev); g.nx = 0; g.state = 'ready'; riverGridLabel();
+  };
+  const fail = () => { g.state = 'failed'; };
+  if (typeof FLOWGPU !== 'undefined') { start().catch(fail); return; }
+  const sc = document.createElement('script'); sc.src = 'flow_gpu.js'; sc.onload = () => start().catch(fail); sc.onerror = fail;
+  document.head.appendChild(sc);
+}
+function riverGpuActive() { const g = riverGpu, M = mac; return g.want && g.state === 'ready' && GRID_K > 1 && !!M && !M.nPond && !M.spilling; }
+// One frame of the step on the card. dirty: the faces here were changed by something other than the card.
+// (A rebuild of the matrix is not that: the depth changes every few frames as the grains settle. The step in
+// flight is still this river's, so its faces are taken, the faces the new mask closes are stopped, and the card
+// is given the faces again with its new fields.)
+function riverGpuStep(dirty) {
+  const g = riverGpu, M = mac;
+  if ((g.nx !== NX || g.ny !== NY) && g.pending) { g.gen++; g.result = null; return; }      // a step for the old grid is still out: its buffers are not taken from under it
+  if (g.nx !== NX || g.ny !== NY) { g.G.setGrid(NX, NY); g.nx = NX; g.ny = NY; g.rebuildSeen = -1; dirty = true; }
+  if (dirty) { g.sync = true; g.gen++; g.result = null; }           // a step in flight was from another state: its faces are not taken
+  if (g.result) {
+    const out = g.result; g.result = null;
+    M.uF.set(out.uF); M.vF.set(out.vF);
+    for (let c = 0; c < SIZE; c++) { if (!M.openU[c] && M.uF[c] !== 0) { M.uF[c] = 0; g.sync = true; } if (!M.openV[c] && M.vF[c] !== 0) { M.vF[c] = 0; g.sync = true; } }
+    macStats.iters = g.iters; macStats.residual = out.residual; macStats.active = M.nCells;
+    // as many iterations as the residual asks for: it cannot be looked at while the card works
+    if (!(out.residual <= MAC_TOL)) g.iters = Math.min(20, g.iters + 2); else if (out.residual < 0.1 * MAC_TOL && g.iters > 3) g.iters--;
+    g.steps++;
+    macFinish();
+    if (gridAuto) riverGridWatch(g.ms);
+    if (!Number.isFinite(out.residual)) { g.sync = true; g.gen++; }
+  }
+  if (g.pending) return;
+  const fricNow = (friction > 0 || fricGrid) ? (fricDirty ? NaN : friction) : 0;
+  if (g.rebuildSeen !== M.rebuildNo || !(fricNow === g.fricSeen)) {
+    const F = macGpuFields(); F.levels = FLOWGPU.buildLevels(NX, NY, M.Adiag, M.Ax, M.Ay);
+    g.G.setFields(F); g.rebuildSeen = M.rebuildNo; g.fricSeen = (friction > 0 || fricGrid) ? friction : 0;
+  }
+  if (g.sync) { g.G.setFaces(M.uF, M.vF); g.sync = false; }
+  const gen = g.gen, t0 = performance.now();
+  g.pending = true;
+  g.G.step({ adv: MAC_ADV * GRID_K, visc: Math.min(0.2, DT * VISC * NX * NY), bnd: macGpuBnd(), iterations: g.iters })
+    .then((out) => { g.pending = false; g.ms = performance.now() - t0; if (gen === g.gen) g.result = out; })
+    .catch((e) => { g.pending = false; g.state = 'failed'; console.warn('The graphics card step failed and the CPU took over: ' + (e && e.message)); });
 }
 
 // What the slider does to sediment. In a real river a rougher bed, carrying the same
@@ -1529,7 +1606,8 @@ function riverGridAuto(on) {
 }
 function riverGridLabel() {
   if (typeof document === 'undefined') return;
-  const el = document.getElementById('grid-auto-now'); if (el) el.textContent = gridAuto ? `${NX} by ${NY}` : '';
+  const el = document.getElementById('grid-auto-now'), card = riverGpu.want && riverGpu.state === 'ready' && GRID_K > 1;
+  if (el) el.textContent = (gridAuto ? `${NX} by ${NY}` : '') + (card ? (gridAuto ? ', ' : '') + 'on the graphics card' : '');
 }
 function riverGridWatch(ms) {
   if (typeof paused !== 'undefined' && paused) return;
@@ -1775,7 +1853,7 @@ registerModel({
         const num = (id) => { const e = el(id), v = e ? parseFloat(e.value) : NaN; return isFinite(v) ? v : null; };
         on('grid-k', 'change', function () { this.blur(); const want = this.value; if (want === 'auto') riverGridAuto(true); else { riverGridAuto(false); setFlowGrid(+want); this.value = String(GRID_K); } });
         // a person's page chooses its own grid from the start; a driven page (a test) stays on the grid it is given
-        if (typeof navigator !== 'undefined' && navigator.webdriver === false && !(typeof process !== 'undefined' && process.versions && process.versions.node)) riverGridAuto(true); else riverGridAuto(false);
+        if (typeof navigator !== 'undefined' && navigator.webdriver === false && !(typeof process !== 'undefined' && process.versions && process.versions.node)) { riverGridAuto(true); riverGpuWant(true); } else riverGridAuto(false);
         on('surf-import', 'click', function () { this.blur(); const f = el('surf-file'); if (f) { f.value = ''; f.click(); } });
         on('surf-file', 'change', function () {
           const file = this.files && this.files[0]; if (!file) return;
@@ -1838,7 +1916,7 @@ registerModel({
   step() {
     const t0 = (gridAuto && typeof performance !== 'undefined') ? performance.now() : 0;
     velocityStep();
-    if (gridAuto && typeof performance !== 'undefined') riverGridWatch(performance.now() - t0);
+    if (gridAuto && typeof performance !== 'undefined' && !riverGpu.wasGpu) riverGridWatch(performance.now() - t0);
   },
 
   // R, or the interface found the flow non-finite: start the solver from rest.
