@@ -1361,8 +1361,10 @@ function riverGpuInit() {
   if (typeof navigator === 'undefined' || !navigator.gpu || typeof document === 'undefined') { g.state = 'none'; return; }
   g.state = 'starting';
   const start = async () => {
-    const ad = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+    // the stronger card where there are two; some browsers answer that request with nothing, so then any card
+    const ad = (await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })) || (await navigator.gpu.requestAdapter());
     if (!ad) { g.state = 'none'; return; }
+    g.card = ad.info ? [ad.info.vendor, ad.info.architecture].filter(Boolean).join(' ') : '';
     const dev = await ad.requestDevice();
     dev.lost.then(() => { g.state = 'failed'; g.pending = false; });
     dev.addEventListener('uncapturederror', (e) => { console.warn('The graphics card step failed and the CPU took over: ' + e.error.message); g.state = 'failed'; });
