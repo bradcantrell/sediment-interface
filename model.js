@@ -504,9 +504,20 @@ function rebuildTerrainDepth() {
   }
 }
 
+// The depth is asked for again whenever the bed surface is redrawn, every few frames, whether or not anything
+// that sets it has changed. The solver rebuilds its matrix when depthVersion moves (30 to 40 ms on the finer
+// grids), so the version moves only when the depth that comes out is another depth.
+let depthWas = null, depthWasRef = NaN;
 function rebuildDepthGrid() {
   depthDirty = false;
-  depthVersion++;
+  const had = !!depthGrid, ref0 = terrain ? terrain.dref : NaN;
+  if (had) { if (!depthWas || depthWas.length !== depthGrid.length) depthWas = new Float32Array(depthGrid.length); depthWas.set(depthGrid); }
+  rebuildDepthNow();
+  let same = had === !!depthGrid && (!terrain || terrain.dref === ref0) && (!had || depthWas.length === depthGrid.length);
+  if (same && had) for (let c = 0; c < depthGrid.length; c++) if (depthGrid[c] !== depthWas[c]) { same = false; break; }
+  if (!same) depthVersion++;
+}
+function rebuildDepthNow() {
   if (terrain) { rebuildTerrainDepth(); return; }
   let hasDepo = false;
   if (depoGrid) { for (let k = 0; k < depoGrid.length; k++) { if (depoGrid[k] > 0) { hasDepo = true; break; } } }

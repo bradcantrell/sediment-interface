@@ -16,7 +16,7 @@
 // pass. So the number of iterations is given, not found: the caller reads the residual that comes back and
 // asks for more or fewer next time. Numbers on the card are 32-bit.
 const FLOWGPU = (() => {
-  const OVER = 1.6, COARSEST = 4, COARSE_SWEEPS = 12;
+  const OVER = 1.6, COARSEST = 4, COARSE_SWEEPS = 4;      // four sweeps on the coarsest level converge as well as twelve, for a third fewer passes
 
   // The levels, as model.js builds them (mgBuild): kept in one place once the river's step is on the card.
   function buildLevels(nx, ny, D, ax, ay) {
