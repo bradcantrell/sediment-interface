@@ -1022,6 +1022,46 @@ module.exports = function ({ app, S, check }) {
       app.run("obstacles = []; solidMaskDirty = true; buildSolidMask(); restartFlow(false)");
     }
 
+    // ── a free water surface (roadmap stage 2): the lid's solve finds the surface too ──
+    if (app.run("typeof terrainFreeOn") === 'function') {
+      let SWE = null; try { SWE = require(require('path').join(__dirname, '..', 'flow_swe.js')); } catch (e) {}
+      const nx = app.run("NX"), ny = app.run("NY"), cell = 2.5, Q = 400;
+      // a channel 2 m deep between banks, squeezed to a third of its width half way down, with a shelf 8 cm
+      // above the given water level beside the upper reach
+      const ground = (narrows) => { const z = new Float32Array(nx * ny); for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+        const half = narrows && Math.abs(i - nx / 2) < 6 ? 12 : 35, off = Math.abs(j - ny / 2 + 0.5);
+        z[i + nx * j] = off < half ? -2 : (narrows && i < nx / 2 - 6 && off < 40 ? 0.08 : 1.5); } return z; };
+      const run = (z, free, steps) => { globalThis.__tt = { z, cell, level: 0, discharge: Q, manning: 0.03, free };
+        app.run("obstacles = []; friction = 0; fricDirty = true; inflowVel = 2.5; depoGrid.fill(0); setTerrain(globalThis.__tt); buildSolidMask(); restartFlow(false)");
+        for (let q = 0; q < steps; q++) app.run("simTime += DT; model.step()");
+        return JSON.parse(app.run(`JSON.stringify((() => { const T = terrain, M = mac, k = terrainSpeedScale(), mid = Math.round(NY / 2);
+          const eta = (i) => T.eta ? T.eta[(i - 1) + NX * (mid - 1)] : terrainLevel(i);
+          const sec = (i) => { let s = 0; for (let j = 1; j <= NY; j++) s += M.uF[IX(i, j)] * M.hU[IX(i, j)]; return s * k * T.dref * T.cell; };
+          let wet = 0, shelf = 0, bad = 0; for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) { const c = IX(i, j); if (M.active[c]) { wet++; if (T.z[(i - 1) + NX * (j - 1)] > 0) shelf++; } if (!isFinite(u[c]) || !isFinite(v[c])) bad++; }
+          return { up: eta(4), above: eta(Math.round(NX / 2) - 12), below: eta(Math.round(NX / 2) + 14), out: eta(NX - 1), q: [0.1, 0.3, 0.7, 0.9].map(f => sec(Math.round(NX * f))), wet, shelf, bad, hasEta: !!T.eta, sigma: M.sigma, iters: macStats.iters }; })())`)); };
+      const ref = (z) => { const S = SWE.create({ nx, ny, cell, z, manning: 0.03 }); S.setOpenings([{ edge: 'W', kind: 'in', q: Q }, { edge: 'E', kind: 'out', level: 0 }]); S.fill(0); S.advance(900);
+        const mid = Math.round(ny / 2) - 1, eta = (i) => S.h[i - 1 + nx * mid] + z[i - 1 + nx * mid]; let shelf = 0; for (let c = 0; c < nx * ny; c++) if (z[c] > 0 && z[c] < 1 && S.h[c] > 0.05) shelf++;
+        return { up: eta(4), above: eta(Math.round(nx / 2) - 12), below: eta(Math.round(nx / 2) + 14), shelf }; };
+      const zc = ground(false), lid = run(zc, false, 300), ch = run(zc, true, 1200), chRef = SWE ? ref(zc) : null;
+      const qOk = (r) => r.q.every(v => Math.abs(v / Q - 1) < 0.015);
+      check(!lid.hasEta && lid.sigma === 0 && ch.hasEta && ch.sigma > 0 && ch.bad === 0 && qOk(ch) && ch.up > 0.03 && ch.up > ch.above && ch.above > ch.below && ch.below > ch.out - 1e-3 && Math.abs(ch.out) < 0.02
+            && (!chRef || Math.abs(ch.up / chRef.up - 1) < 0.3),
+        "free surface: down a straight channel the water surface slopes to the outflow level, by what bed friction takes, and the discharge is the same at every section",
+        `surface ${(ch.up * 100).toFixed(1)} cm above the outflow level at the inflow, ${(ch.above * 100).toFixed(1)} and ${(ch.below * 100).toFixed(1)} cm along the way, ${(ch.out * 100).toFixed(1)} at the end`
+        + (chRef ? `; the explicit solver has ${(chRef.up * 100).toFixed(1)} cm at the inflow` : '') + `; sections ${ch.q.map(v => v.toFixed(1)).join(', ')} of ${Q} m3/s; under the lid the surface is given`);
+      const zn = ground(true), lidN = run(zn, false, 300), nar = run(zn, true, 2000), narRef = SWE ? ref(zn) : null;
+      check(nar.bad === 0 && qOk(nar) && nar.above - nar.below > 0.1 && nar.up > nar.above - 0.02 && (!narRef || Math.abs((nar.above - nar.below) / (narRef.above - narRef.below) - 1) < 0.35),
+        "free surface: a narrows backs the water up above it",
+        `surface ${(nar.above * 100).toFixed(1)} cm above the narrows and ${(nar.below * 100).toFixed(1)} cm below it, a fall of ${((nar.above - nar.below) * 100).toFixed(1)} cm` + (narRef ? ` (the explicit solver: ${((narRef.above - narRef.below) * 100).toFixed(1)} cm)` : '') + `; sections ${nar.q.map(v => v.toFixed(1)).join(', ')}`);
+      check(lidN.shelf === 0 && nar.shelf > 200 && nar.wet > lidN.wet + 200 && (!narRef || Math.abs(nar.shelf / narRef.shelf - 1) < 0.35),
+        "free surface: the water backed up floods ground that stood above the given level",
+        `a shelf 8 cm above the level: no cell of it under water with the lid, ${nar.shelf} cells with the free surface` + (narRef ? ` (the explicit solver: ${narRef.shelf})` : ''));
+      // the choice is kept with the scene
+      app.run("surfUI.free = true"); const keptFree = app.run("(() => { const st = surfState(); return st ? st.free : null; })()");
+      app.run("surfUI.free = false; setTerrain(null); buildSolidMask(); rebuildDepthGrid(); restartFlow(false)");
+      check(keptFree === true || keptFree === null, "free surface: the choice is saved with the site", `saved: ${keptFree}`);
+    }
+
     // the canvas back to the size it had (the mock's window is the canvas, one sidebar wider than the canvas it gives)
     app.run(`resizeCanvas(${W0} + SIDEBAR_W, ${H0}); windowResized()`);
     const sizeBack = app.run("[width, height]");

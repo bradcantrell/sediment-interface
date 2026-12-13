@@ -168,11 +168,12 @@ function setTerrain(t) {
   if (t && (!t.z || t.z.length !== NX * NY)) throw new Error('terrain: z must have NX * NY heights');
   terrain = t ? { z: t.z, cell: t.cell, level: t.level, levelUp: (t.levelUp == null ? t.level : t.levelUp), discharge: t.discharge || 0, dref: 1, openings: null,
                   manning: (t.manning == null ? TERRAIN_MANNING : Math.max(0, +t.manning)),
-                  erosion: !!t.erosion, grain: +t.grain > 0 ? +t.grain : 0.0005, morfac: +t.morfac > 0 ? +t.morfac : 200, dz: t.dz || null, bedDirty: 0,
+                  erosion: !!t.erosion, grain: +t.grain > 0 ? +t.grain : 0.0005, morfac: +t.morfac > 0 ? +t.morfac : 200, dz: t.dz || null, bedDirty: 0, free: !!t.free, eta: null, wet: null, freeNo: 0,
                   inflow: t.inflow ? [Math.min(t.inflow[0], t.inflow[1]), Math.max(t.inflow[0], t.inflow[1])] : null } : null;
   depthDirty = true; solidMaskDirty = true; objSig = null;
   if (mac) mac.built = false;
   if (t && t.openings) setTerrainOpenings(t.openings);
+  if (terrain && terrain.free) terrainFreeStart();
 }
 // the ground under flow cell (i, j), metres, with deposit and submerged objects; NaN where there is none
 function terrainGround(i, j) {
@@ -299,7 +300,7 @@ function terrainBedStep() {
       const gain = -a * (fx[c] - fx[c - 1] + fy[c] - fy[c - W]);
       if (gain < -BED_STEP_MAX - 1e-9) { hold[c] = BED_STEP_MAX / -gain; room[c] = 1; tightCells[nT++] = c; continue; }
       if (gain <= 1e-9) continue;
-      const i = c % W, space = Math.min(BED_STEP_MAX, Math.max(0, terrainLevel(i) - gnd[c] - BED_MIN_DEPTH));
+      const i = c % W, space = Math.min(BED_STEP_MAX, Math.max(0, terrainLevelAt(i, (c - i) / W) - gnd[c] - BED_MIN_DEPTH));
       if (gain > space + 1e-9) { room[c] = space / gain; hold[c] = 1; tightCells[nT++] = c; }
     }
     if (!nT) break;
@@ -352,6 +353,7 @@ function terrainBedStep() {
 // the page's side of that: depths, wet and dry, and the bed's picture are made again from the bed as it is now
 function bedDepthFollows() {
   terrain.top = undefined;
+  if (terrain.free && terrain.wet) terrainFreeWet();
   depthDirty = true; solidMaskDirty = true; buildSolidMask();
   if (typeof surfUI !== 'undefined') surfUI.bedSig = '';
 }
@@ -373,8 +375,8 @@ function terrainSlump() {
         const stand = Math.max(lim, Math.abs(T.z[(i - 1) + NX * (j - 1)] - T.z[(i2 - 1) + NX * (j2 - 1)]));
         let move = 0.5 * (Math.abs(diff) - stand) * 0.5 * Math.sign(diff);
         // what slides into water does not fill it past BED_MIN_DEPTH either
-        const lowWet = move > 0 ? wetAt(i2, j2) : wetAt(i, j), lowZ = move > 0 ? zb : za, li = move > 0 ? i2 : i;
-        if (lowWet) { const space = Math.max(0, terrainLevel(li) - lowZ - BED_MIN_DEPTH); if (Math.abs(move) > space) move = Math.sign(move) * space; }
+        const lowWet = move > 0 ? wetAt(i2, j2) : wetAt(i, j), lowZ = move > 0 ? zb : za, li = move > 0 ? i2 : i, lj = move > 0 ? j2 : j;
+        if (lowWet) { const space = Math.max(0, terrainLevelAt(li, lj) - lowZ - BED_MIN_DEPTH); if (Math.abs(move) > space) move = Math.sign(move) * space; }
         dz[(i - 1) + NX * (j - 1)] -= move; dz[(i2 - 1) + NX * (j2 - 1)] += move;
       }
     }
@@ -385,7 +387,79 @@ function terrainSlump() {
 // needs the slope: under one flat level its upstream end is too deep and its downstream end dry.
 // The lid is still rigid (the surface does not answer to the flow); it only stops being level.
 function terrainLevel(i) { const T = terrain; return T.levelUp + (T.level - T.levelUp) * (Math.min(NX, Math.max(1, i)) - 0.5) / NX; }
-function terrainDry(i, j) { const z = terrainGround(i, j); return !(terrainLevel(i) - z >= TERRAIN_DRY_M); }
+// the water surface over cell (i, j): the given one, or with a free surface the one worked out (terrain.eta)
+function terrainLevelAt(i, j) { const T = terrain; return T.free && T.eta ? T.eta[(i - 1) + NX * (j - 1)] : terrainLevel(i); }
+function terrainDry(i, j) {
+  const T = terrain; if (T.free && T.wet) return !T.wet[(i - 1) + NX * (j - 1)];
+  const z = terrainGround(i, j); return !(terrainLevel(i) - z >= TERRAIN_DRY_M);
+}
+
+// ── A free water surface (roadmap stage 2, 2026-12-13) ──
+// Under the lid the water surface is given (terrain.level) and the pressure the solver finds only steers the
+// water. With terrain.free the same solve finds the surface: the pressure is the height of the water above
+// the outflow level, and each cell may store water by rising (Casulli 1990, a semi-implicit free surface on
+// the staggered grid). In the solver's units the cell's balance gains one term,
+//     sum of h u out of the cell + sigma (p_new - p_old) = 0,    sigma = k^2 / (g ADV^2 dref),
+// k being metres a second per unit of solver speed, ADV the cells travelled per step at speed 1 and dref the
+// depth that h is relative to; and the surface stands eta = level + beta p above the datum, beta = k^2 / (g ADV).
+// So the matrix has sigma more on its diagonal and the right-hand side sigma p_old. As gravity grows without
+// bound sigma goes to nothing and this is the lid again. The step stays the lid's long one (waves are taken
+// implicitly), which the explicit solver of flow_swe.js cannot do: it is kept as the reference
+// (dev/swe/semi_checks.js). What this gives: a surface that slopes down the reach, water backed up above a
+// narrows, ground that floods and dries. Jumps and bores come out smeared and a little slow.
+// The depths the solver uses (and what is wet) follow the surface when it has moved by FREE_FOLLOW of the
+// depth somewhere, or a cell should flood or dry: a cell floods when the water beside it stands
+// TERRAIN_DRY_M above its ground and dries when it holds less than half that.
+// Needs a discharge (the speeds must be real ones). Not yet: the card (the CPU takes the step), walls as weirs.
+const FREE_FOLLOW = 0.03, FREE_FOLLOW_MIN = 0.3;      // (in water shallower than 0.3 m the measure is 3% of 0.3 m: the inflow's own unsteadiness moves the surface a few millimetres)
+function terrainFreeOn() { const T = terrain; return !!(T && T.free && terrainDischarge() > 0); }
+function terrainFreeStart() {
+  const T = terrain; T.eta = new Float32Array(NX * NY); T.wet = null; T.etaBuilt = new Float32Array(NX * NY);
+  const wet = new Uint8Array(NX * NY);
+  for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) { const q = (i - 1) + NX * (j - 1), lv = terrainLevel(i); T.eta[q] = lv; wet[q] = lv - terrainGround(i, j) >= TERRAIN_DRY_M ? 1 : 0; }
+  T.wet = wet; T.etaBuilt.set(T.eta); T.freeNo++;
+}
+// what is wet under the surface as it is now; true if any cell changed
+function terrainFreeWet() {
+  const T = terrain, { eta, wet } = T; let changed = false;
+  if (!T.wet0 || T.wet0.length !== wet.length) T.wet0 = new Uint8Array(wet.length);
+  const was = T.wet0; was.set(wet);
+  for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) {
+    const q = (i - 1) + NX * (j - 1), g = terrainGround(i, j);
+    if (!(g === g)) { if (wet[q]) { wet[q] = 0; changed = true; } continue; }
+    if (was[q]) { if (eta[q] - g < 0.5 * TERRAIN_DRY_M) { wet[q] = 0; changed = true; } continue; }
+    let m = -Infinity;
+    if (i > 1 && was[q - 1] && eta[q - 1] > m) m = eta[q - 1];
+    if (i < NX && was[q + 1] && eta[q + 1] > m) m = eta[q + 1];
+    if (j > 1 && was[q - NX] && eta[q - NX] > m) m = eta[q - NX];
+    if (j < NY && was[q + NX] && eta[q + NX] > m) m = eta[q + NX];
+    if (m - g >= TERRAIN_DRY_M) { wet[q] = 1; eta[q] = m; changed = true; }
+  }
+  return changed;
+}
+// after a step: does the solver's picture of the depths need making again?
+function terrainFreeFollow() {
+  const T = terrain, M = mac, { eta, etaBuilt, wet } = T;
+  T.freeSteps = (T.freeSteps || 0) + 1;
+  if (T.freeSteps < (GRID_K === 1 ? 1 : 3 * GRID_K)) return;
+  // how many cells ask for it. A few always do: the cells along a shore on a sloping surface flood from the
+  // water above them and drain again. For those few the depths are made again every sixth step at most; when
+  // many ask (water rising over ground, a surface still finding its slope) at once.
+  let need = 0, nWet = 0;
+  for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) {
+    const q = (i - 1) + NX * (j - 1); if (!wet[q]) continue;
+    nWet++;
+    const g = terrainGround(i, j), d = eta[q] - g;
+    if (d < 0.5 * TERRAIN_DRY_M || Math.abs(eta[q] - etaBuilt[q]) > FREE_FOLLOW * Math.max(FREE_FOLLOW_MIN, etaBuilt[q] - g)) { need++; continue; }
+    // a dry neighbour the water now stands over
+    if ((i < NX && !wet[q + 1] && eta[q] - terrainGround(i + 1, j) >= TERRAIN_DRY_M) || (i > 1 && !wet[q - 1] && eta[q] - terrainGround(i - 1, j) >= TERRAIN_DRY_M) ||
+        (j < NY && !wet[q + NX] && eta[q] - terrainGround(i, j + 1) >= TERRAIN_DRY_M) || (j > 1 && !wet[q - NX] && eta[q] - terrainGround(i, j - 1) >= TERRAIN_DRY_M)) need++;
+  }
+  if (!need || (need < 0.005 * nWet && T.freeSteps < 6 * GRID_K)) return;
+  T.freeSteps = 0; terrainFreeWet(); etaBuilt.set(eta); T.freeNo++;
+  depthDirty = true; solidMaskDirty = true; buildSolidMask();
+  if (typeof surfUI !== 'undefined') surfUI.bedSig = '';
+}
 // Where the water comes in. By default every wet cell of the inflow edge that reaches the outflow. With
 // terrain.inflow = [a, b], metres along that edge from its north end, only the faces between a and b are
 // open: a site whose river enters through part of the edge, the rest being still water or another body.
@@ -496,7 +570,7 @@ function rebuildTerrainDepth() {
     const c = IX(i, j);
     if (terrainDry(i, j)) { hm[c] = 0; continue; }
     let z = terrainGround(i, j);
-    const lv = terrainLevel(i);
+    const lv = terrainLevelAt(i, j);
     if (objHasSub && objSubM[c] > -Infinity) z = Math.max(z, lv + objSubM[c]);
     if (hasDepo) { const x = (i + 0.5) * cellW, y = (j + 0.5) * cellH; z += M_PER_PX * 0.25 * (depoZ(x - qx, y - qy) + depoZ(x + qx, y - qy) + depoZ(x - qx, y + qy) + depoZ(x + qx, y + qy)); }
     hm[c] = Math.max(TERRAIN_DRY_M, lv - z);
@@ -847,6 +921,13 @@ function macRebuild() {
   // A p = -div: for each cell, the sum over its open faces of h_f (p_c - p_neighbour). The
   // inflow face has its speed given, so it holds no pressure; the outflow face sees p = 0 one
   // half cell out (the ghost is -p_c), so it counts twice.
+  // a free surface: each cell stores water by rising (see "A free water surface")
+  M.sigma = 0; M.beta = 0;
+  if (terrainFreeOn()) {
+    let carry = 0; for (const f of M.bIn) carry += f[6] * (f[1] ? hU[f[0]] : hV[f[0]]);
+    const k = carry > 0 ? terrainDischarge() / (inflowVel * carry * terrain.dref * terrain.cell) : 0, ADV = MAC_ADV * GRID_K;
+    if (k > 0) { M.sigma = k * k / (9.81 * ADV * ADV * terrain.dref); M.beta = k * k / (9.81 * ADV); }
+  }
   const { Adiag, Ax, Ay, precon, cells } = M;
   Adiag.fill(0); Ax.fill(0); Ay.fill(0); precon.fill(0); M.Lx.fill(0); M.Ly.fill(0);
   let n = 0;
@@ -862,7 +943,7 @@ function macRebuild() {
       if (openU[c]) { if (i < NX) { d += hU[c]; Ax[c] = -hU[c]; } else if (kU[c] === 2) d += 2 * hU[c]; }
       if (openV[c-W]) { if (j > 1) d += hV[c-W]; else if (kV[c-W] === 2) d += 2 * hV[c-W]; }
       if (openV[c]) { if (j < NY) { d += hV[c]; Ay[c] = -hV[c]; } else if (kV[c] === 2) d += 2 * hV[c]; }
-      Adiag[c] = d;
+      Adiag[c] = d + M.sigma;
     }
   }
   M.nCells = n; M.mg = null; M.rebuildNo = (M.rebuildNo || 0) + 1;            // the multigrid levels are built from this matrix when a finer grid asks for them
@@ -1142,6 +1223,11 @@ function macSolve(b) {
 function macDrag() {
   const M = mac, W = NX + 2, { uF, vF, openU, openV, hU, hV, bU, bV } = M;
   const fric = updateFricDamp();
+  // Under a free surface the opening's loss is left out. Under the lid the solve gives back what it takes in
+  // open water; with a surface that answers, it is head lost all along the reach (a straight channel 175 m
+  // wide stood 23 cm high at its inflow where bed friction alone makes 17), and the squeeze at a narrows
+  // is in the surface itself.
+  const kOpen = M.sigma > 0 ? 0 : K_OPEN;
   for (let j = 1; j <= NY; j++) {
     let gj = Math.min(GH - 1, Math.floor(j * cellH / DEPO_CELL));
     for (let i = 1; i <= NX; i++) {
@@ -1154,7 +1240,7 @@ function macDrag() {
         if (d !== 1) x *= (h === 1 ? d : Math.pow(d, 1 / Math.max(h, 0.05)));
       }
       if (M.manning) x /= 1 + M.mnU[c] * Math.abs(x);
-      uF[c] = x / (1 + K_OPEN * Math.abs(x) * MAC_ADV * GRID_K / Math.max(1, bU[c]));
+      uF[c] = x / (1 + kOpen * Math.abs(x) * MAC_ADV * GRID_K / Math.max(1, bU[c]));
     }
   }
   for (let j = 1; j < NY; j++) {
@@ -1169,7 +1255,7 @@ function macDrag() {
         if (d !== 1) x *= (h === 1 ? d : Math.pow(d, 1 / Math.max(h, 0.05)));
       }
       if (M.manning) x /= 1 + M.mnV[c] * Math.abs(x);
-      vF[c] = x / (1 + K_OPEN * Math.abs(x) * MAC_ADV * GRID_K / Math.max(1, bV[c]));
+      vF[c] = x / (1 + kOpen * Math.abs(x) * MAC_ADV * GRID_K / Math.max(1, bV[c]));
     }
   }
 }
@@ -1323,8 +1409,17 @@ function velocityStep() {
     b[c] = -(hU[c] * uF[c] - hU[c-1] * uF[c-1] + hV[c] * vF[c] - hV[c-W] * vF[c-W]);
     if (sink && M.pond[c]) b[c] -= sink;
   }
+  const free = M.sigma > 0 && terrain && terrain.eta ? terrain : null;
+  if (free) {                                  // the surface as it stands is where the solve starts from, and what each cell already stores
+    const P = M.p, eta = free.eta, lv = free.level, ib = 1 / M.beta;
+    for (let k = 0; k < M.nCells; k++) { const c = M.cells[k], i = c % W, q = (i - 1) + NX * ((c - i) / W - 1); P[c] = (eta[q] - lv) * ib; b[c] += M.sigma * P[c]; }
+  }
   macSolve(b);
   const P = M.p;
+  if (free) {
+    const eta = free.eta, lv = free.level, be = M.beta;
+    for (let k = 0; k < M.nCells; k++) { const c = M.cells[k], i = c % W; eta[(i - 1) + NX * ((c - i) / W - 1)] = lv + be * P[c]; }
+  }
   for (let j = 1; j <= NY; j++) {
     for (let i = 1; i < NX; i++) { let c = IX(i, j); if (openU[c]) uF[c] -= P[c+1] - P[c]; }
     let c = IX(NX, j); if (openU[c] && M.kU[c] === 2) uF[c] += 2 * P[c];
@@ -1354,6 +1449,7 @@ function macFinish() {
   setBnd(1, u); setBnd(2, v);
   M.uLast.set(u); M.vLast.set(v);
   if (terrain && terrain.erosion) bedStep();
+  if (M.sigma > 0 && terrain && terrain.eta) terrainFreeFollow();
 }
 
 // ── The bed step on another thread (a worker) ──
@@ -1372,7 +1468,7 @@ function bedWorkerSource() {
   return ['const ' + Object.keys(C).map(k => k + ' = ' + C[k]).join(', ') + ';',
     'let NX = 0, NY = 0, SIZE = 0, GRID_K = 1, u, v, depthGrid, mac, terrain = null, bedStats, scaleNow = 1, follow = false;',
     'const IX = (i, j) => i + j * (NX + 2), terrainDischarge = () => 1, terrainSpeedScale = () => scaleNow, bedDepthFollows = () => { follow = true; };',
-    bedloadMPM, nthSmallest, terrainBedStep, terrainSlump, terrainGround, terrainLevel, terrainDry, bedWorkerTurn, 'onmessage = bedWorkerTurn;'].join('\n');
+    bedloadMPM, nthSmallest, terrainBedStep, terrainSlump, terrainGround, terrainLevel, terrainLevelAt, terrainDry, bedWorkerTurn, 'onmessage = bedWorkerTurn;'].join('\n');
 }
 // (runs in the worker) one step: what holds between rebuilds comes only when it changed, the rest every time
 function bedWorkerTurn(e) {
@@ -1383,7 +1479,7 @@ function bedWorkerTurn(e) {
     terrain.z = f.z; depthGrid = f.depth;
     mac = { built: true, active: f.active, openU: f.openU, openV: f.openV, bIn: f.bIn, bOut: f.bOut };
   }
-  Object.assign(terrain, m.site); terrain.dz = m.dz;
+  Object.assign(terrain, m.site); terrain.dz = m.dz; terrain.eta = m.eta || null; terrain.wet = m.wet || null;
   GRID_K = m.k; scaleNow = m.scale; u = m.u; v = m.v; mac.uF = m.uF; mac.vF = m.vF; bedStats = m.stats; follow = false;
   terrainBedStep();
   postMessage({ id: m.id, dz: terrain.dz, stats: bedStats, bedDirty: terrain.bedDirty, follow, ms: performance.now() - t0 }, [terrain.dz.buffer]);
@@ -1418,7 +1514,8 @@ function bedStep() {
   if (!T.dz) T.dz = new Float32Array(NX * NY);
   const key = [M.rebuildNo, depthVersion, NX, NY].join();
   const msg = { id: ++B.id, k: GRID_K, scale: terrainSpeedScale(), u, v, uF: M.uF, vF: M.vF, dz: T.dz, stats: bedStats,
-                site: { cell: T.cell, level: T.level, levelUp: T.levelUp, manning: T.manning, grain: T.grain, morfac: T.morfac, dref: T.dref, erosion: true, bedDirty: T.bedDirty } };
+                site: { cell: T.cell, level: T.level, levelUp: T.levelUp, manning: T.manning, grain: T.grain, morfac: T.morfac, dref: T.dref, erosion: true, bedDirty: T.bedDirty, free: !!(T.free && T.eta) } };
+  if (T.free && T.eta) { msg.eta = T.eta; msg.wet = T.wet; }
   if (B.T !== T || B.M !== M || B.key !== key) {
     msg.fixed = { nx: NX, ny: NY, z: T.z, depth: depthGrid, active: M.active, openU: M.openU, openV: M.openV, bIn: M.bIn, bOut: M.bOut };
     B.T = T; B.M = M; B.key = key;
@@ -1456,7 +1553,7 @@ function riverGpuInit() {
   const sc = document.createElement('script'); sc.src = 'flow_gpu.js'; sc.onload = () => start().catch(fail); sc.onerror = fail;
   document.head.appendChild(sc);
 }
-function riverGpuActive() { const g = riverGpu, M = mac; return g.want && g.state === 'ready' && GRID_K > 1 && !!M && !M.nPond && !M.spilling; }
+function riverGpuActive() { const g = riverGpu, M = mac; return g.want && g.state === 'ready' && GRID_K > 1 && !!M && !M.nPond && !M.spilling && !(terrain && terrain.free); }
 // One frame of the step on the card. dirty: the faces here were changed by something other than the card.
 //
 // A card's answer takes about two frames to come back to the page, however fast the card is. So a step is
@@ -1598,7 +1695,7 @@ function respawnParticle() {
 // millimetre), not the mesh: a saved scene opens without the file, but its window cannot be moved.
 // (The tool itself, reading the file and placing the window, is surface_ui.js, shared with the other models.)
 Object.assign(surfUI, { bedCanvas: null, bedSig: '', levelUp: null, discharge: 0, inflow: null, manning: TERRAIN_MANNING,
-                        openings: null, byHand: false, erosion: false, grain: 0.5, morfac: 200 });     // openings: null for the river's own (in at the left edge, out at the right); byHand once the list has been edited; grain in mm, as the box has it
+                        openings: null, byHand: false, erosion: false, grain: 0.5, morfac: 200, free: false });     // openings: null for the river's own (in at the left edge, out at the right); byHand once the list has been edited; grain in mm, as the box has it
 
 // On the running site: a thin line along the canvas's edge at every open face, blue where water comes in, amber where it leaves.
 function surfDrawOpenings() {
@@ -1751,7 +1848,7 @@ function riverGridChanged(k, from) {
 function surfStart(z, cell) {
   const U = surfUI;
   setTerrain({ z, cell, level: U.level, levelUp: U.levelUp, discharge: U.discharge, inflow: U.inflow, manning: U.manning, openings: U.openings,
-               erosion: U.erosion, grain: U.grain / 1000, morfac: U.morfac, dz: U.dzRestore || null });
+               erosion: U.erosion, grain: U.grain / 1000, morfac: U.morfac, dz: U.dzRestore || null, free: U.free });
   U.dzRestore = null;
   model.renderBed = surfRenderBed; model.shownBedZ = terrainShownZ; U.bedSig = '';
   gridCeiling = 4; gridFrames = 0;       // another scene: the page may try the finer grids again
@@ -1769,7 +1866,7 @@ function surfStart(z, cell) {
 function surfRemove() {
   const U = surfUI;
   surfPlace(false);
-  U.mesh = null; U.win = null; U.shownWin = null; U.wires = null; U.fine = null; U.ov = null; U.openings = null; U.byHand = false; U.inflow = null; U.erosion = false;
+  U.mesh = null; U.win = null; U.shownWin = null; U.wires = null; U.fine = null; U.ov = null; U.openings = null; U.byHand = false; U.inflow = null; U.erosion = false; U.free = false;
   if (terrain) {
     setTerrain(null); delete model.renderBed; delete model.shownBedZ; delete model.bedTotal;
     delete model.canvasAspect; if (typeof windowResized === 'function') windowResized();
@@ -1785,6 +1882,8 @@ function surfRefresh() {
   if (!terrain) return;
   terrain.level = U.level; terrain.levelUp = U.levelUp == null ? U.level : U.levelUp; terrain.discharge = U.discharge || 0; terrain.manning = U.manning;
   terrain.erosion = U.erosion; terrain.grain = U.grain / 1000; terrain.morfac = U.morfac;
+  if (terrain.free !== !!U.free) { terrain.free = !!U.free; terrain.eta = null; terrain.wet = null; }
+  if (terrain.free) terrainFreeStart();          // a new level, slope or discharge: the surface starts again from the given one
   setTerrainInflow(U.inflow); setTerrainOpenings(U.openings);
   depthDirty = true; solidMaskDirty = true; buildSolidMask(); if (mac) mac.built = false; U.bedSig = '';
   updateBedBuffer();
@@ -1794,7 +1893,7 @@ function surfRenderBed(g) {
   const U = surfUI, T = terrain;
   if (!T) return;
   const grid = (U.fine && U.fine.z.length === NX * NY * SURF_FINE * SURF_FINE) ? U.fine : { z: T.z, nx: NX, ny: NY };
-  const sig = [grid.nx, T.level, T.levelUp, T.dz ? bedStats.time : 0].join();
+  const sig = [grid.nx, T.level, T.levelUp, T.dz ? bedStats.time : 0, T.freeNo].join();
   if (!U.bedCanvas) U.bedCanvas = document.createElement('canvas');
   if (sig !== U.bedSig) {
     U.bedCanvas.width = grid.nx; U.bedCanvas.height = grid.ny;
@@ -1810,7 +1909,7 @@ function surfRenderBed(g) {
           for (let b = 0; b < 3; b++) im.data[k4 + b] += (to[b] - im.data[k4 + b]) * t; }
       }
       // the water's edge, as a line: the ground as it is now against the water surface over it
-      surfShore(im.data, grid.nx, grid.ny, (q) => { const cq = cellOf(q); return grid.z[q] + (T.dz ? T.dz[cq] : 0) < terrainLevel(cq % NX + 1); });
+      surfShore(im.data, grid.nx, grid.ny, (q) => { const cq = cellOf(q); return grid.z[q] + (T.dz ? T.dz[cq] : 0) < terrainLevelAt(cq % NX + 1, Math.floor(cq / NX) + 1); });
       c.putImageData(im, 0, 0);
     }
     U.bedSig = sig;
@@ -1842,6 +1941,7 @@ function surfSyncControls() {
   const mm = (v) => String(Math.round(v * 1000) / 1000);          // to the millimetre, so a level read back from the box is the level that was set
   set('surf-length', len ? len.toFixed(1) : ''); set('surf-level', mm(U.level)); set('surf-level-up', U.levelUp == null ? '' : mm(U.levelUp));
   set('surf-q', U.discharge ? String(U.discharge) : ''); set('surf-n', String(U.manning)); set('surf-grain', String(U.grain)); set('surf-morfac', String(U.morfac));
+  const fb = document.getElementById('surf-free'); if (fb) { fb.className = U.free ? 'tg-on' : 'tg-off'; fb.textContent = U.free ? 'water surface: worked out' : 'water surface: given'; }
   const eb = document.getElementById('surf-erosion'); if (eb) { eb.className = U.erosion ? 'tg-on' : 'tg-off'; eb.textContent = U.erosion ? 'erosion on' : 'erosion off'; } surfRenderOpenings();
   const ln = document.getElementById('surf-length'); if (ln) ln.disabled = !U.mesh;
 }
@@ -1866,7 +1966,7 @@ function surfState() {
   if (!terrain) return null;
   const U = surfUI;
   return { name: U.name, cell: terrain.cell, level: U.level, levelUp: U.levelUp, discharge: U.discharge, inflow: U.inflow, manning: U.manning, openings: U.openings,
-           erosion: U.erosion, grain: U.grain, morfac: U.morfac, dz: terrain.dz ? Array.from(terrain.dz, v => Math.round(v * 1000)) : null,
+           free: U.free, erosion: U.erosion, grain: U.grain, morfac: U.morfac, dz: terrain.dz ? Array.from(terrain.dz, v => Math.round(v * 1000)) : null,
            nx: NX, ny: NY, z: Array.from(terrain.z, v => (v === v ? Math.round(v * 1000) : null)) };
 }
 function surfRestore(t) {
@@ -1880,7 +1980,7 @@ function surfRestore(t) {
   U.manning = t.manning == null ? TERRAIN_MANNING : Math.max(0, +t.manning);
   U.openings = Array.isArray(t.openings) && t.openings.length ? t.openings.map(o => ({ edge: o.edge, a: o.a == null ? null : +o.a, b: o.b == null ? null : +o.b, kind: o.kind === 'out' ? 'out' : 'in', q: +o.q || 0 })) : null;
   U.byHand = !!U.openings;
-  U.erosion = !!t.erosion; U.grain = +t.grain > 0 ? +t.grain : 0.5; U.morfac = +t.morfac > 0 ? +t.morfac : 200;
+  U.free = !!t.free; U.erosion = !!t.erosion; U.grain = +t.grain > 0 ? +t.grain : 0.5; U.morfac = +t.morfac > 0 ? +t.morfac : 200;
   U.dzRestore = Array.isArray(t.dz) && t.dz.length === NX * NY ? Float32Array.from(t.dz, v => v / 1000) : null;
   surfStart(Float32Array.from(t.z, v => (v == null ? NaN : v / 1000)), +t.cell);
   return true;
@@ -1946,6 +2046,7 @@ registerModel({
 <div class="ctrl-row"><label>upstream level (m)</label><input type="number" id="surf-level-up" step="0.05" placeholder="same" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div class="ctrl-row"><label>discharge (m³/s)</label><input type="number" id="surf-q" min="0" step="1" placeholder="none" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div class="ctrl-row"><label>roughness (Manning n)</label><input type="number" id="surf-n" min="0" max="0.2" step="0.005" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
+<div class="ctrl-toggles" style="margin:4px 0"><button id="surf-free" class="tg-off" title="Given: the water surface is the level you set. Worked out: the water finds its own surface from that level at the outflow, sloping down the reach and backing up above a narrows. Needs a discharge.">water surface: given</button></div>
 <div class="ctrl-toggles" style="margin:4px 0"><button id="surf-erosion" class="tg-off" title="The ground is carried by the water. Needs a discharge.">erosion off</button><button id="surf-bed-reset" title="Put the ground back as it was imported">reset bed</button></div>
 <div class="ctrl-row"><label>grain size (mm)</label><input type="number" id="surf-grain" min="0.05" max="200" step="0.05" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div class="ctrl-row"><label>bed speed-up</label><input type="number" id="surf-morfac" min="1" max="5000" step="10" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
@@ -1979,6 +2080,7 @@ registerModel({
         on('surf-level', 'change', () => { const v = num('surf-level'); if (v !== null) { surfUI.level = v; surfRefresh(); } });
         on('surf-level-up', 'change', () => { surfUI.levelUp = num('surf-level-up'); surfRefresh(); });
         on('surf-q', 'change', () => { surfUI.discharge = Math.max(0, num('surf-q') || 0); surfRefresh(); });
+        on('surf-free', 'click', function () { this.blur(); surfUI.free = !surfUI.free; surfRefresh(); surfSyncControls(); });
         on('surf-erosion', 'click', function () { this.blur(); surfUI.erosion = !surfUI.erosion; surfRefresh(); surfSyncControls(); });
         on('surf-bed-reset', 'click', function () { this.blur(); terrainBedReset(); buildSolidMask(); surfUI.bedSig = ''; updateBedBuffer(); });
         on('surf-grain', 'change', () => { const v = num('surf-grain'); surfUI.grain = v > 0 ? Math.max(0.05, Math.min(200, v)) : 0.5; surfRefresh(); surfSyncControls(); });

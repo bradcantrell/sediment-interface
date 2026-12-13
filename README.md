@@ -83,9 +83,18 @@ gives the bed back. One bed step is out at a time, so on a slow machine the bed 
 the flow. Driven one step at a time it leaves the same bed as the page to the last bit
 (`dev/gpu/bed_check.js`, which needs a browser but no card). The first grid keeps its bed step on the page.
 
-`flow_swe.js` is a free-surface (shallow-water) solver for the same grid, where the water surface is worked
-out and not given. It is not used by the page yet. Its checks against cases with known answers run offline:
-`node dev/swe/swe_checks.js`.
+On an imported site with a discharge, the water surface can be given or worked out (the button under the
+site's settings). Given, it is the level you set, flat or sloping, and the water moves under it as under a
+lid. Worked out, the water finds its own surface from that level at the outflow: it slopes down the reach
+by what the bed's friction takes, backs up above a narrows, and floods or leaves ground as it rises and
+falls. The same solve does both (a semi-implicit free surface, after Casulli 1990), so the step is as long
+as the lid's. Hydraulic jumps and bores come out smeared. For now the free surface runs on the CPU on every
+grid, and walls with a height are not yet weirs.
+
+`flow_swe.js` is a second, explicit shallow-water solver for the same grid. No page loads it: it is the
+reference the page's free surface is checked against, and is itself checked against cases with known
+answers (`node dev/swe/swe_checks.js`). `dev/swe/lid_compare.js` sets a site under the lid beside the same
+site under the explicit solver.
 
 The exported domain is a channel 12.8 m long and 2.0 m deep, as wide as the canvas is tall at the same scale (5.77 m on a 1280 × 577 canvas). Obstacles, the drawn bed and the deposit keep the positions they have on the page. A drawn bed maps to up to 0.5 m of relief, and the deposit is added on top, carved by `snappyHexMesh` from `constant/triSurface/bed.stl`.
 
