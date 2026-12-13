@@ -85,4 +85,6 @@ for (const adv of ['sd', 'sl']) for (const hR of [0.5, 0]) for (const dt of [0.0
   let err = 0, v1 = 0, front = 0; for (let i = 0; i < n; i++) { err += Math.abs(S.h(i) - exact((i + 0.5) * dx)); v1 += S.eta[i]; if (S.h(i) > (hR ? 0.8 : 0.02)) front = (i + 1) * dx; }
   console.log('dam break', hR ? 'wet' : 'dry', adv, 'dt', dt, 'waveCFL', (dt * cL / dx).toFixed(1), 'err mm', (1000 * err / n).toFixed(1), 'front', front.toFixed(1), hR ? '(75.0)' : '(87.6)', 'vol', (v1 / v0 - 1).toExponential(1), 'neg', S.neg);
 }
+console.log('a jump below a bump: jump at 11.67 m, crest depth 0.149, upstream depth 0.413');
+for (const adv of ['sd', 'mom', 'sl']) for (const c of [0.5, 2, 5]) console.log(JSON.stringify(bumpCase(0.18, 0.33, adv, c)));
 }
