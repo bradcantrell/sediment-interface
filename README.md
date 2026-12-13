@@ -83,6 +83,10 @@ gives the bed back. One bed step is out at a time, so on a slow machine the bed 
 the flow. Driven one step at a time it leaves the same bed as the page to the last bit
 (`dev/gpu/bed_check.js`, which needs a browser but no card). The first grid keeps its bed step on the page.
 
+`flow_swe.js` is a free-surface (shallow-water) solver for the same grid, where the water surface is worked
+out and not given. It is not used by the page yet. Its checks against cases with known answers run offline:
+`node dev/swe/swe_checks.js`.
+
 The exported domain is a channel 12.8 m long and 2.0 m deep, as wide as the canvas is tall at the same scale (5.77 m on a 1280 × 577 canvas). Obstacles, the drawn bed and the deposit keep the positions they have on the page. A drawn bed maps to up to 0.5 m of relief, and the deposit is added on top, carved by `snappyHexMesh` from `constant/triSurface/bed.stl`.
 
 ## License
