@@ -343,12 +343,17 @@ function terrainBedStep() {
   bedStats.in += qIn * tBed; bedStats.out += qOut * tBed;
   // the water follows the bed: its depth is rebuilt every 12 steps, and what is wet and dry with it
   if (++T.bedDirty >= 12 * GRID_K) {             // (every 12 steps on the first grid; a finer grid's rebuild costs more and its cells' depths change as slowly)
-    T.bedDirty = 0; T.top = undefined;
+    T.bedDirty = 0;
     let lo = 0, hi = 0; for (let q = 0; q < dz.length; q++) { if (dz[q] < lo) lo = dz[q]; if (dz[q] > hi) hi = dz[q]; }
     bedStats.min = lo; bedStats.max = hi;
-    depthDirty = true; solidMaskDirty = true; buildSolidMask();
-    if (typeof surfUI !== 'undefined') surfUI.bedSig = '';
+    bedDepthFollows();
   }
+}
+// the page's side of that: depths, wet and dry, and the bed's picture are made again from the bed as it is now
+function bedDepthFollows() {
+  terrain.top = undefined;
+  depthDirty = true; solidMaskDirty = true; buildSolidMask();
+  if (typeof surfUI !== 'undefined') surfUI.bedSig = '';
 }
 // Slumping to the angle of repose: between two neighbours, one of them under water, the higher gives the
 // lower half of what stands above the repose slope. Two sweeps a step; what one cell loses the other gains.
@@ -1348,7 +1353,78 @@ function macFinish() {
     }
   setBnd(1, u); setBnd(2, v);
   M.uLast.set(u); M.vLast.set(v);
-  if (terrain && terrain.erosion) terrainBedStep();
+  if (terrain && terrain.erosion) bedStep();
+}
+
+// ── The bed step on another thread (a worker) ──
+// On a finer grid the bed step is most of a frame (74 ms at 646 by 366 on vlmars, 2026-12-12), and the flow step
+// beside it is on the card. So there the bed is moved by a worker, off the page's frame: the same functions as
+// above, handed over as their own text (nothing is written twice), given this step's speeds and the bed, and
+// giving the bed back. One step is out at a time; a flow step that ends while the worker is still busy moves no
+// bed of its own (bedWorker.skipped), so the bed takes as many steps a second as one core gives it. Driven one step at a
+// time, each answer waited for, the bed is the same to the last bit as without the worker (dev/gpu/bed_check.js).
+// The first grid, a browser with no workers and node keep the bed step where it was.
+const bedWorker = { want: false, state: 'off', W: null, busy: false, pending: false, id: 0, T: null, M: null, key: '', sent: null, steps: 0, skipped: 0, ms: 0 };
+function bedWorkerWant(on) { bedWorker.want = !!on; }
+// the worker's whole program: the constants, its own copies of what the functions read, and the functions
+function bedWorkerSource() {
+  const C = { TERRAIN_DRY_M, TERRAIN_MANNING, BED_S, BED_POROSITY, BED_THETA_C, BED_SLOPE, BED_REPOSE, BED_STEP_MAX, BED_HOT_SHARE, BED_MIN_DEPTH, MAC_ADV };
+  return ['const ' + Object.keys(C).map(k => k + ' = ' + C[k]).join(', ') + ';',
+    'let NX = 0, NY = 0, SIZE = 0, GRID_K = 1, u, v, depthGrid, mac, terrain = null, bedStats, scaleNow = 1, follow = false;',
+    'const IX = (i, j) => i + j * (NX + 2), terrainDischarge = () => 1, terrainSpeedScale = () => scaleNow, bedDepthFollows = () => { follow = true; };',
+    bedloadMPM, nthSmallest, terrainBedStep, terrainSlump, terrainGround, terrainLevel, terrainDry, bedWorkerTurn, 'onmessage = bedWorkerTurn;'].join('\n');
+}
+// (runs in the worker) one step: what holds between rebuilds comes only when it changed, the rest every time
+function bedWorkerTurn(e) {
+  const m = e.data, t0 = performance.now();
+  if (m.fixed) {
+    const f = m.fixed; NX = f.nx; NY = f.ny; SIZE = (NX + 2) * (NY + 2);
+    terrain = terrain && terrain.z.length === f.z.length ? terrain : {};      // its work arrays are kept while the grid is
+    terrain.z = f.z; depthGrid = f.depth;
+    mac = { built: true, active: f.active, openU: f.openU, openV: f.openV, bIn: f.bIn, bOut: f.bOut };
+  }
+  Object.assign(terrain, m.site); terrain.dz = m.dz;
+  GRID_K = m.k; scaleNow = m.scale; u = m.u; v = m.v; mac.uF = m.uF; mac.vF = m.vF; bedStats = m.stats; follow = false;
+  terrainBedStep();
+  postMessage({ id: m.id, dz: terrain.dz, stats: bedStats, bedDirty: terrain.bedDirty, follow, ms: performance.now() - t0 }, [terrain.dz.buffer]);
+}
+function bedWorkerStart() {
+  const B = bedWorker;
+  try {
+    const url = URL.createObjectURL(new Blob([bedWorkerSource()], { type: 'text/javascript' }));
+    B.W = new Worker(url); URL.revokeObjectURL(url);
+  } catch (err) { B.state = 'failed'; B.W = null; console.warn('The bed step stays on the page: no worker (' + err + ')'); return false; }
+  B.W.onmessage = (e) => {
+    const m = e.data, T = terrain; B.busy = false;
+    // a bed that was reset, restored or replaced while its step was out keeps what it was given
+    if (m.id !== B.id || T !== B.T || !T || !T.dz || T.dz !== B.sent) return;
+    T.dz.set(m.dz); bedStats = m.stats; T.bedDirty = m.bedDirty; B.steps++; B.ms = m.ms;
+    if (m.follow) bedDepthFollows();
+    // a flow step ended while this one was out: the bed's next step starts now, from the speeds as they are, and
+    // not at the end of the next flow step (which left the worker idle half the time). After new depths were
+    // asked for it waits for them.
+    else if (B.pending) bedStep();
+  };
+  B.W.onerror = (e) => { B.state = 'failed'; B.busy = false; try { B.W.terminate(); } catch (x) {} B.W = null; console.warn('The bed step is back on the page: its worker failed (' + (e && e.message) + ')'); };
+  B.state = 'ready'; B.T = null; B.busy = false;
+  return true;
+}
+function bedStep() {
+  const B = bedWorker, T = terrain, M = mac;
+  if (!(B.want && GRID_K > 1 && B.state !== 'failed' && typeof Worker !== 'undefined')) { terrainBedStep(); return; }
+  if (!T || !T.erosion || !M || !M.built || !(terrainDischarge() > 0)) return;
+  if (B.busy) { B.skipped++; B.pending = true; return; }
+  if (!B.W && !bedWorkerStart()) { terrainBedStep(); return; }
+  if (!T.dz) T.dz = new Float32Array(NX * NY);
+  const key = [M.rebuildNo, depthVersion, NX, NY].join();
+  const msg = { id: ++B.id, k: GRID_K, scale: terrainSpeedScale(), u, v, uF: M.uF, vF: M.vF, dz: T.dz, stats: bedStats,
+                site: { cell: T.cell, level: T.level, levelUp: T.levelUp, manning: T.manning, grain: T.grain, morfac: T.morfac, dref: T.dref, erosion: true, bedDirty: T.bedDirty } };
+  if (B.T !== T || B.M !== M || B.key !== key) {
+    msg.fixed = { nx: NX, ny: NY, z: T.z, depth: depthGrid, active: M.active, openU: M.openU, openV: M.openV, bIn: M.bIn, bOut: M.bOut };
+    B.T = T; B.M = M; B.key = key;
+  }
+  B.busy = true; B.pending = false; B.sent = T.dz;
+  B.W.postMessage(msg);                     // (a copy of each array is what crosses to the worker)
 }
 
 // ── The flow step on a graphics card (flow_gpu.js) ──
@@ -1885,7 +1961,7 @@ registerModel({
         const num = (id) => { const e = el(id), v = e ? parseFloat(e.value) : NaN; return isFinite(v) ? v : null; };
         on('grid-k', 'change', function () { this.blur(); const want = this.value; if (want === 'auto') riverGridAuto(true); else { riverGridAuto(false); setFlowGrid(+want); this.value = String(GRID_K); } });
         // a person's page chooses its own grid from the start; a driven page (a test) stays on the grid it is given
-        if (typeof navigator !== 'undefined' && navigator.webdriver === false && !(typeof process !== 'undefined' && process.versions && process.versions.node)) { riverGridAuto(true); riverGpuWant(true); } else riverGridAuto(false);
+        if (typeof navigator !== 'undefined' && navigator.webdriver === false && !(typeof process !== 'undefined' && process.versions && process.versions.node)) { riverGridAuto(true); riverGpuWant(true); bedWorkerWant(true); } else riverGridAuto(false);
         on('surf-import', 'click', function () { this.blur(); const f = el('surf-file'); if (f) { f.value = ''; f.click(); } });
         on('surf-file', 'change', function () {
           const file = this.files && this.files[0]; if (!file) return;

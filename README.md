@@ -77,6 +77,12 @@ setting says when the card is in use. `dev/gpu/` holds its checks, which need a 
 `solve_check.js` (the solve against the CPU's), `step_check.js` (one step, then sixty, against the
 CPU's) and `page_check.js` (the page itself, on the CPU and on the card).
 
+On a finer grid with erosion on, the bed step runs on a worker thread, off the page's frame. It is the
+same code: the worker is handed the page's own erosion functions, this step's speeds and the bed, and
+gives the bed back. One bed step is out at a time, so on a slow machine the bed takes fewer steps than
+the flow. Driven one step at a time it leaves the same bed as the page to the last bit
+(`dev/gpu/bed_check.js`, which needs a browser but no card). The first grid keeps its bed step on the page.
+
 The exported domain is a channel 12.8 m long and 2.0 m deep, as wide as the canvas is tall at the same scale (5.77 m on a 1280 × 577 canvas). Obstacles, the drawn bed and the deposit keep the positions they have on the page. A drawn bed maps to up to 0.5 m of relief, and the deposit is added on top, carved by `snappyHexMesh` from `constant/triSurface/bed.stl`.
 
 ## License
