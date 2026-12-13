@@ -454,9 +454,8 @@ fn drag(x0: f32, f: u32, isU: bool) -> f32 {
       nx = nx_; ny = ny_; W = nx + 2; n = W * (ny + 2);
       B = { FU: store(n * 6), FV: store(n * 6), dist: store(n), uF: store(n), vF: store(n), uN: store(n), vN: store(n), bnd: store(2 * (ny + 2) + 2 * (nx + 2)) };
       uni = device.createBuffer({ size: 32, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      if (rd) for (const b of rd) b.destroy();
-      const R = GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST;
-      rd = [device.createBuffer({ size: n * 4, usage: R }), device.createBuffer({ size: n * 4, usage: R }), device.createBuffer({ size: 32, usage: R })];
+      if (rd) for (const t of rd) for (const b of t) b.destroy();
+      rd = [];                 // sets of buffers to read a step back into, free to use; a step in flight holds one
       groups = null;
     }
     function setFields(F) {
@@ -471,7 +470,8 @@ fn drag(x0: f32, f: u32, isU: bool) -> f32 {
       device.queue.writeBuffer(B.uF, 0, f32(uF)); device.queue.writeBuffer(B.vF, 0, f32(vF));
       if (p !== undefined) device.queue.writeBuffer(solver.fine().gP, 0, p ? f32(p) : new Float32Array(n));      // left out: the pressure on the card is kept
     }
-    // one step; resolves with the faces as they are after it. Only one may be in flight.
+    // One step; resolves with the faces as they are after it. Steps may be asked for before earlier ones have
+    // come back: the flow itself is on the card, and each step reads back into buffers of its own.
     async function step(o) {
       const dv = new DataView(new ArrayBuffer(32)); dv.setUint32(0, nx, true); dv.setUint32(4, ny, true); dv.setUint32(8, W, true); dv.setFloat32(16, o.adv, true); dv.setFloat32(20, o.visc, true);
       device.queue.writeBuffer(uni, 0, dv.buffer); device.queue.writeBuffer(B.bnd, 0, f32(o.bnd));
@@ -480,11 +480,14 @@ fn drag(x0: f32, f: u32, isU: bool) -> f32 {
       one('advect', gx, gy); one('diffuse', gx, gy); one('rhs', Math.ceil(nx / 8), Math.ceil(ny / 8));
       solver.encode(enc, o.iterations);
       one('project', gx, gy);
-      enc.copyBufferToBuffer(B.uF, 0, rd[0], 0, n * 4); enc.copyBufferToBuffer(B.vF, 0, rd[1], 0, n * 4); enc.copyBufferToBuffer(solver.fine().gSc, 0, rd[2], 0, 32);
+      const R = GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST, mine = n;
+      const t = rd.pop() || [device.createBuffer({ size: n * 4, usage: R }), device.createBuffer({ size: n * 4, usage: R }), device.createBuffer({ size: 32, usage: R })];
+      enc.copyBufferToBuffer(B.uF, 0, t[0], 0, n * 4); enc.copyBufferToBuffer(B.vF, 0, t[1], 0, n * 4); enc.copyBufferToBuffer(solver.fine().gSc, 0, t[2], 0, 32);
       device.queue.submit([enc.finish()]);
-      await Promise.all(rd.map(b => b.mapAsync(GPUMapMode.READ)));
-      const out = { uF: new Float32Array(rd[0].getMappedRange().slice(0)), vF: new Float32Array(rd[1].getMappedRange().slice(0)), residual: new Float32Array(rd[2].getMappedRange().slice(0))[3] };
-      for (const b of rd) b.unmap();
+      await Promise.all(t.map(b => b.mapAsync(GPUMapMode.READ)));
+      const out = { uF: new Float32Array(t[0].getMappedRange().slice(0)), vF: new Float32Array(t[1].getMappedRange().slice(0)), residual: new Float32Array(t[2].getMappedRange().slice(0))[3] };
+      for (const b of t) b.unmap();
+      if (mine === n && rd) rd.push(t); else for (const b of t) b.destroy();      // the grid changed while it was out
       return out;
     }
     return { setGrid, setFields, setFaces, step, solver };

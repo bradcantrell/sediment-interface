@@ -1354,7 +1354,7 @@ function macFinish() {
 // and whenever the card cannot be used the CPU step runs as before: a pond behind a dam, no WebGPU, the first
 // grid, a card that failed.
 const riverGpu = { want: false, state: 'off', G: null, nx: 0, ny: 0, rebuildSeen: -1, fricSeen: NaN, sync: true, gen: 0,
-                   pending: false, result: null, iters: 8, ms: 0, steps: 0 };
+                   flight: 0, seq: 0, seqIn: 0, asked: 0, result: null, iters: 8, ms: 0, steps: 0 };
 function riverGpuWant(on) { riverGpu.want = !!on; if (on && riverGpu.state === 'off') riverGpuInit(); riverGridLabel(); }
 function riverGpuInit() {
   const g = riverGpu;
@@ -1366,7 +1366,7 @@ function riverGpuInit() {
     if (!ad) { g.state = 'none'; return; }
     g.card = ad.info ? [ad.info.vendor, ad.info.architecture].filter(Boolean).join(' ') : '';
     const dev = await ad.requestDevice();
-    dev.lost.then(() => { g.state = 'failed'; g.pending = false; });
+    dev.lost.then(() => { g.state = 'failed'; });
     dev.addEventListener('uncapturederror', (e) => { console.warn('The graphics card step failed and the CPU took over: ' + e.error.message); g.state = 'failed'; });
     g.G = FLOWGPU.createStep(dev); g.nx = 0; g.state = 'ready'; riverGridLabel();
   };
@@ -1377,38 +1377,52 @@ function riverGpuInit() {
 }
 function riverGpuActive() { const g = riverGpu, M = mac; return g.want && g.state === 'ready' && GRID_K > 1 && !!M && !M.nPond && !M.spilling; }
 // One frame of the step on the card. dirty: the faces here were changed by something other than the card.
-// (A rebuild of the matrix is not that: the depth changes every few frames as the grains settle. The step in
-// flight is still this river's, so its faces are taken, the faces the new mask closes are stopped, and the card
-// is given the faces again with its new fields.)
+//
+// A card's answer takes about two frames to come back to the page, however fast the card is. So a step is
+// asked for every frame without waiting for the last one's answer: the flow itself lives on the card and
+// moves on there, and what comes back is only for the grains and the bed, which read speeds a few frames old.
+// Up to RIVER_GPU_FLIGHT steps are out at once, and the newest answer in is the one taken.
+//
+// When the card has to be given something new (the matrix was rebuilt, the faces were written here), no more
+// steps are asked for until those that are out have come back, so that what is sent is the newest state. A
+// rebuild of the matrix is not a reason to throw the steps in flight away (the depth changes every few frames
+// as the grains settle): their faces are taken, the faces the new mask closes are stopped, and the card is
+// given the faces again with its new fields. Faces written by something else do send them away.
+const RIVER_GPU_FLIGHT = 3;
 function riverGpuStep(dirty) {
   const g = riverGpu, M = mac;
-  if ((g.nx !== NX || g.ny !== NY) && g.pending) { g.gen++; g.result = null; return; }      // a step for the old grid is still out: its buffers are not taken from under it
+  if ((g.nx !== NX || g.ny !== NY) && g.flight > 0) { g.gen++; g.result = null; return; }      // steps for the old grid are still out: its buffers are not taken from under them
   if (g.nx !== NX || g.ny !== NY) { g.G.setGrid(NX, NY); g.nx = NX; g.ny = NY; g.rebuildSeen = -1; dirty = true; }
-  if (dirty) { g.sync = true; g.gen++; g.result = null; }           // a step in flight was from another state: its faces are not taken
+  if (dirty) { g.sync = true; g.gen++; g.result = null; }           // the steps in flight were from another state: their faces are not taken
   if (g.result) {
     const out = g.result; g.result = null;
     M.uF.set(out.uF); M.vF.set(out.vF);
     for (let c = 0; c < SIZE; c++) { if (!M.openU[c] && M.uF[c] !== 0) { M.uF[c] = 0; g.sync = true; } if (!M.openV[c] && M.vF[c] !== 0) { M.vF[c] = 0; g.sync = true; } }
     macStats.iters = g.iters; macStats.residual = out.residual; macStats.active = M.nCells;
     // as many iterations as the residual asks for: it cannot be looked at while the card works
-    if (!(out.residual <= MAC_TOL)) g.iters = Math.min(20, g.iters + 2); else if (out.residual < 0.1 * MAC_TOL && g.iters > 3) g.iters--;
+    // (it aims at half the tolerance: with steps in flight the count answers a few frames late)
+    if (!(out.residual <= 0.5 * MAC_TOL)) g.iters = Math.min(20, g.iters + 2); else if (out.residual < 0.05 * MAC_TOL && g.iters > 3) g.iters--;
     g.steps++;
     macFinish();
     if (gridAuto) riverGridWatch(g.ms);
     if (!Number.isFinite(out.residual)) { g.sync = true; g.gen++; }
   }
-  if (g.pending) return;
   const fricNow = (friction > 0 || fricGrid) ? (fricDirty ? NaN : friction) : 0;
-  if (g.rebuildSeen !== M.rebuildNo || !(fricNow === g.fricSeen)) {
-    const F = macGpuFields(); F.levels = FLOWGPU.buildLevels(NX, NY, M.Adiag, M.Ax, M.Ay);
-    g.G.setFields(F); g.rebuildSeen = M.rebuildNo; g.fricSeen = (friction > 0 || fricGrid) ? friction : 0;
+  const fields = g.rebuildSeen !== M.rebuildNo || !(fricNow === g.fricSeen);
+  if (fields || g.sync) {
+    if (g.flight > 0) return;                       // what is out comes back first
+    if (fields) {
+      const F = macGpuFields(); F.levels = FLOWGPU.buildLevels(NX, NY, M.Adiag, M.Ax, M.Ay);
+      g.G.setFields(F); g.rebuildSeen = M.rebuildNo; g.fricSeen = (friction > 0 || fricGrid) ? friction : 0;
+    }
+    g.G.setFaces(M.uF, M.vF); g.sync = false;
   }
-  if (g.sync) { g.G.setFaces(M.uF, M.vF); g.sync = false; }
-  const gen = g.gen, t0 = performance.now();
-  g.pending = true;
+  if (g.flight >= RIVER_GPU_FLIGHT) return;
+  const gen = g.gen, seq = ++g.seq, t0 = performance.now();
+  g.flight++; g.asked++;
   g.G.step({ adv: MAC_ADV * GRID_K, visc: Math.min(0.2, DT * VISC * NX * NY), bnd: macGpuBnd(), iterations: g.iters })
-    .then((out) => { g.pending = false; g.ms = performance.now() - t0; if (gen === g.gen) g.result = out; })
-    .catch((e) => { g.pending = false; g.state = 'failed'; console.warn('The graphics card step failed and the CPU took over: ' + (e && e.message)); });
+    .then((out) => { g.flight--; g.ms = performance.now() - t0; if (gen === g.gen && seq > g.seqIn) { g.result = out; g.seqIn = seq; } })
+    .catch((e) => { g.flight--; g.state = 'failed'; console.warn('The graphics card step failed and the CPU took over: ' + (e && e.message)); });
 }
 
 // What the slider does to sediment. In a real river a rougher bed, carrying the same

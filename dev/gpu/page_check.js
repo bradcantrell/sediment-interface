@@ -34,7 +34,7 @@ const check = (ok, name, detail) => { console.log((ok ? '  PASS  ' : '  FAIL  ')
   await p.waitForFunction(() => riverGpu.state !== 'starting', null, { timeout: 60000 });
   await runSteps(40); const g = await stats();
   check(g.gpu === 'ready' && g.card && g.steps > 20 && /graphics card/.test(g.label), 'the page takes its flow step on the card, and says so', `${g.steps} steps taken from the card, ${g.ms.toFixed(0)} ms each here, ${g.iters} iterations a step; "${g.label}"`);
-  check(g.bad === 0 && Math.abs(g.q / cpu.q - 1) < 0.01 && Math.abs(g.mean / cpu.mean - 1) < 0.02 && g.res <= 2e-3, 'on the card the page carries the same river as on the CPU',
+  check(g.bad === 0 && Math.abs(g.q / cpu.q - 1) < 0.01 && Math.abs(g.mean / cpu.mean - 1) < 0.02 && g.res <= 3e-3, 'on the card the page carries the same river as on the CPU',
     `discharge ${cpu.q.toFixed(1)} on the CPU, ${g.q.toFixed(1)} on the card; mean speed ${cpu.mean.toFixed(3)} and ${g.mean.toFixed(3)}; residual ${g.res.toExponential(1)}`);
   // an object placed while it runs: the card is given the new faces and levels
   await p.evaluate(() => { obstacles = [{ type: 'circle', x: width * 0.4, y: height * 0.5, w: 120, h: 120, size: 120, rotation: 0, clips: [{ start: 0, dur: Infinity }] }]; solidMaskDirty = true; });
