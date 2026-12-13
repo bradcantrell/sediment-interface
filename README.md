@@ -92,7 +92,11 @@ as the lid's. Hydraulic jumps and bores come out smeared. On the finer grids the
 lid's: the surface is the pressure the card keeps from step to step, and it comes back to the page with the
 speeds (`dev/gpu/free_check.js` sets the card's surface beside the CPU's). The worked-out surface is drawn on the site as thin blue lines of equal water height, close
 together where the surface falls fast, each marked with its height above the outflow level, and the site's
-note gives the interval. Walls with a height are not yet weirs.
+note gives the interval. Under a worked-out surface a wall is a weir. The water rises behind it, and once it stands over the wall's
+top the wall spills by the broad-crested weir formula (q = 1.705 H^1.5 for each meter of crest, less where
+the water below drowns it), on the CPU and on the card. A wall askew to the grid spills over its own
+length. The site's note says how much goes over walls. An object with its top under the level you set is
+raised ground at that height. Under the given surface walls are solid, as before.
 
 `flow_swe.js` is a second, explicit shallow-water solver for the same grid. No page loads it: it is the
 reference the page's free surface is checked against, and is itself checked against cases with known

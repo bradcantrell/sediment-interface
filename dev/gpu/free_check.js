@@ -103,6 +103,25 @@ const check = (ok, name, detail) => { console.log((ok ? '  PASS  ' : '  FAIL  ')
       for (let c = 0; c < SIZE; c++) if (!isFinite(u[c])) bad++; return { q: q * k * T.dref * T.cell, bad, sigma: M.sigma, card: riverGpu.wasGpu, res: macStats.residual }; });
     check(lid.card && lid.sigma === 0 && lid.bad === 0 && Math.abs(lid.q / Q - 1) < 0.02 && lid.res <= 3e-3, `${g.grid}: back to the given surface, the card carries the river under the lid`,
       `discharge ${lid.q.toFixed(1)} of ${Q}, residual ${lid.res.toExponential(1)}`);
+    // a wall across a plain channel, its top 30 cm above the level set: on the card the weir's water is moved
+    // in the right-hand side pass, from what the page works out
+    await p.evaluate(({ K, Q }) => {
+      paused = true; if (terrain) { setTerrain(null); buildSolidMask(); }
+      const z = new Float32Array(NX * NY), s = NX / 160; for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) z[i + NX * j] = Math.abs(j - NY / 2 + 0.5) < 35 * s ? -2 : 4;
+      obstacles = [{ type: 'rect', x: width * 0.5, y: height * 0.5, w: 3 * s * cellW, h: height * 3, rotation: 0, top: 0.3, clips: [{ start: 0, dur: Infinity }] }];
+      depoGrid.fill(0); setTerrain({ z, cell: 2.5 / s, level: 0, discharge: Q, manning: 0.03, free: true }); buildSolidMask(); restartFlow(false);
+      window.__until = riverGpu.steps + 700; paused = false;
+    }, { K, Q });
+    await p.waitForFunction(() => riverGpu.steps >= window.__until || riverGpu.state !== 'ready', null, { timeout: 900000 });
+    const w = await p.evaluate(() => { paused = true; const T = terrain, M = mac, k = terrainSpeedScale(), mid = Math.round(NY / 2);
+      const sec = (i) => { let q = 0; for (let j = 1; j <= NY; j++) q += M.uF[IX(i, j)] * M.hU[IX(i, j)]; return q * k * T.dref * T.cell; };
+      let bad = 0; for (let c = 0; c < SIZE; c++) if (!isFinite(u[c])) bad++;
+      return { up: T.eta[Math.round(NX * 0.2) + NX * (mid - 1)], q: [0.1, 0.3, 0.7, 0.9].map(f => sec(Math.round(NX * f))), over: T.weirQ, links: T.weirs.length, card: riverGpu.wasGpu, bad }; });
+    const H = Math.pow(Q / 175 / 1.705, 2 / 3);
+    check(w.card && w.bad === 0 && w.links > 0 && Math.abs((w.up - 0.3) / H - 1) < 0.04 && w.q.every(v => Math.abs(v / Q - 1) < 0.02) && Math.abs(w.over / Q - 1) < 0.02,
+      `${g.grid}: on the card a wall across the channel spills as a weir, by the weir formula`,
+      `the water ${((w.up - 0.3) * 100).toFixed(1)} cm over the wall's top (the formula: ${(H * 100).toFixed(1)} cm), ${w.over.toFixed(1)} m3/s over it, sections ${w.q.map(v => v.toFixed(1)).join(', ')}`);
+    await p.evaluate(() => { obstacles = []; solidMaskDirty = true; });
   }
   if (errs.length) check(false, 'the page raises no error', errs[0].slice(0, 200));
   await b.close(); srv.close();

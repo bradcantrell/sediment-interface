@@ -411,13 +411,126 @@ function terrainDry(i, j) {
 // depth somewhere, or a cell should flood or dry: a cell floods when the water beside it stands
 // TERRAIN_DRY_M above its ground and dries when it holds less than half that.
 // Needs a discharge (the speeds must be real ones). On the card the surface is the pressure it keeps from step
-// to step (flow_gpu.js, the rhs pass). Not yet: walls as weirs.
+// to step (flow_gpu.js, the rhs pass).
+// Objects under a worked-out surface. An object's top is given from the water level you set, so it stands
+// where it stood when the surface moves. One with its top under that level is raised ground (terrain.objTop,
+// metres): the water over it deepens as the surface rises, and it dries like a bank when the surface falls.
+//
+// Walls as weirs (roadmap step 2c). One with its top above that level is a wall, and stays solid. The water
+// behind it rises (it is stored, like any water under this surface), and once it stands over the top the
+// wall spills: each cell of water beside the wall is joined to the cell of water across it (a link), and the
+// link carries what a broad-crested weir carries, q = 1.705 H^1.5 m2/s for each metre of crest, H the upstream
+// surface above the top. Where the water below also stands over the top the weir is drowned and carries less
+// (Villemonte 1947: the factor (1 - (H_below / H)^1.5)^0.385). The water is taken from the cell above and
+// given to the cell below in the solve's right-hand side, with nothing of its speed: the fall over a wall
+// spends it. (Letting the solve carry the water over the wall's top as over ground was tried first: at this
+// model's long step the head behind the wall came out 23% low and the crest gained water.)
+//
+// A wall that runs askew to the grid is a staircase of cells, crossed by links along the rows and along the
+// columns: each link counts by how far the wall there runs across it (terrainWallDir), so the crest has its
+// own length and not the staircase's.
+const WEIR_CD = 1.705, WEIR_RELAX = 0.5, WEIR_MAX_CELLS = 8;
+function terrainWalls() {
+  const T = terrain; if (!T || !T.free) { if (T) { T.objTop = null; T.wallTop = null; } return false; }
+  const sub = new Float32Array(NX * NY).fill(NaN), wall = new Float32Array(NX * NY).fill(NaN), W = NX + 2; let anyS = false, anyW = false;
+  for (const ob of obstacles) {
+    if (!isObstacleActive(ob)) continue;
+    const top = obTop(ob); if (top == null || (top > 0 && !obIsSolid(ob))) continue;
+    obstacleCells(ob, (c) => { const i = c % W, j = (c - i) / W; if (i < 1 || i > NX || j < 1 || j > NY) return;
+      const q = (i - 1) + NX * (j - 1), z = terrainLevel(i) + top;
+      if (top > 0) { if (!(wall[q] >= z)) wall[q] = z; anyW = true; } else { if (!(sub[q] >= z)) sub[q] = z; anyS = true; } });
+  }
+  const differ = (a, b) => { if (!a !== !b) return true; if (a) for (let q = 0; q < a.length; q++) if (a[q] !== b[q] && (a[q] === a[q] || b[q] === b[q])) return true; return false; };
+  const changed = differ(anyS ? sub : null, T.objTop) || differ(anyW ? wall : null, T.wallTop);
+  T.objTop = anyS ? sub : null; T.wallTop = anyW ? wall : null;
+  return changed;
+}
+// the ground the water stands on under a worked-out surface: the ground, or the top of a submerged object on it
+function terrainFreeGround(i, j) {
+  const g = terrainGround(i, j), T = terrain;
+  if (T.objTop && g === g) { const w = T.objTop[(i - 1) + NX * (j - 1)]; if (w > g) return w; }
+  return g;
+}
+// how a wall runs at cell q: the direction of the wall's cells around it (the long axis of those within R
+// cells), as [|tx|, |ty|]; a blob with no long axis counts 2 / pi each way, the mean over all directions
+function terrainWallDir(q, R) {
+  const wall = terrain.wallTop, i0 = q % NX, j0 = (q - i0) / NX; let n = 0, mx = 0, my = 0, sxx = 0, syy = 0, sxy = 0;
+  for (let j = Math.max(0, j0 - R); j <= Math.min(NY - 1, j0 + R); j++) for (let i = Math.max(0, i0 - R); i <= Math.min(NX - 1, i0 + R); i++) {
+    if (!(wall[i + NX * j] === wall[i + NX * j])) continue; n++; mx += i; my += j; sxx += i * i; syy += j * j; sxy += i * j; }
+  mx /= n; my /= n; sxx = sxx / n - mx * mx; syy = syy / n - my * my; sxy = sxy / n - mx * my;
+  const tr = sxx + syy, df = Math.hypot(sxx - syy, 2 * sxy), big = 0.5 * (tr + df), small = 0.5 * (tr - df);
+  if (!(big > 2 * Math.max(small, 0.08))) return [0.6366, 0.6366];
+  const th = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+  return [Math.abs(Math.cos(th)), Math.abs(Math.sin(th))];
+}
+// The links: every run of wall cells along a row or a column with water at both ends. Made with the solver's
+// own picture (macRebuild). Each: a and b the cells of water at its ends, top the highest top between them,
+// w its share of a cell's width of crest, cells the wall's cells it crosses, q what it carries now (m2/s for
+// each metre of crest, positive from a to b).
+function terrainWeirBuild() {
+  const T = terrain, M = mac, W = NX + 2, old = T.weirs || [], was = new Map();
+  for (const L of old) was.set(L.a + ':' + L.b, L);
+  T.weirs = [];
+  if (!T.pass || T.pass.length !== SIZE) T.pass = new Uint8Array(SIZE);
+  if (!terrainFreeOn() || !T.wet || !T.wallTop) return;
+  const wall = T.wallTop, isWall = (i, j) => solid[IX(i, j)] && wall[(i - 1) + NX * (j - 1)] === wall[(i - 1) + NX * (j - 1)];
+  const water = (i, j) => i >= 1 && i <= NX && j >= 1 && j <= NY && M.active[IX(i, j)] && !solid[IX(i, j)];
+  const scan = (alongX) => {
+    const nA = alongX ? NY : NX, nB = alongX ? NX : NY, at = (a, b) => (alongX ? [b, a] : [a, b]);
+    for (let a = 1; a <= nA; a++) for (let b = 1; b <= nB; b++) {
+      let [i, j] = at(a, b); if (!isWall(i, j)) continue;
+      const b0 = b; let top = -Infinity; const cells = [];
+      while (b <= nB) { [i, j] = at(a, b); if (!isWall(i, j)) break; top = Math.max(top, wall[(i - 1) + NX * (j - 1)]); cells.push(IX(i, j)); b++; }
+      const [i1, j1] = at(a, b0 - 1), [i2, j2] = at(a, b);
+      if (cells.length > WEIR_MAX_CELLS || !water(i1, j1) || !water(i2, j2)) continue;
+      const mid = cells[cells.length >> 1], mi = mid % W, dir = terrainWallDir((mi - 1) + NX * ((mid - mi) / W - 1), Math.min(16, 2 * cells.length + 2));      // (looked at widely enough to see past the wall's own thickness)
+      const L = { a: IX(i1, j1), b: IX(i2, j2), top, w: alongX ? dir[1] : dir[0], cells, alongX, q: 0, H: 0 };
+      const o = was.get(L.a + ':' + L.b); if (o) { L.q = o.q; L.H = o.H || 0; }          // what it carried goes on
+      T.weirs.push(L);
+    }
+  };
+  scan(true); scan(false);
+}
+// One step of the weirs: what each link carries from the surface as it stands, into the solve's right-hand
+// side b (taken from the cell above, given to the cell below). The discharge moves half way to the formula's
+// each step: a drowned weir answers sharply to a small change of level, and the level answers a step late.
+// (On the card the surface the page reads is a few steps old; the weirs hold steady on it all the same.)
+function terrainWeirStep(b) {
+  const T = terrain, M = mac, W = NX + 2, ws = T.weirs; T.weirQ = 0;
+  if (!ws || !ws.length || !T.eta) return false;
+  const k = terrainSpeedScale(), un = 1 / (T.dref * k), eta = T.eta;
+  const e = (c) => { const i = c % W; return eta[(i - 1) + NX * ((c - i) / W - 1)]; };
+  let any = false;
+  for (const L of ws) {
+    const ea = e(L.a), eb = e(L.b), up = Math.max(ea, eb), dn = Math.min(ea, eb), H = up - L.top;
+    let q = 0;
+    if (H > 0.005) { q = WEIR_CD * Math.pow(H, 1.5); const Hd = dn - L.top; if (Hd > 0) q *= Math.pow(Math.max(0, 1 - Math.pow(Hd / H, 1.5)), 0.385); if (eb > ea) q = -q; }
+    L.q += WEIR_RELAX * (q - L.q); if (Math.abs(L.q) < 1e-6) L.q = 0;
+    L.H = Math.max(0, H);
+    if (L.q !== 0) { const f = L.w * L.q * un; b[L.a] -= f; b[L.b] += f; T.weirQ += Math.abs(L.q) * L.w * T.cell; any = true; }
+  }
+  return any;
+}
+// For the interface: the wall's cells the water crosses are passable, and carry the speed of the water on the crest.
+function terrainWeirShow() {
+  const T = terrain, ws = T.weirs, pass = T.pass; if (!pass) return;
+  if (T.passAny) { pass.fill(0); T.passAny = false; }
+  if (!ws || !ws.length) return;
+  const k = terrainSpeedScale();
+  for (const L of ws) {
+    if (L.q === 0) continue;
+    const sp = L.q / Math.max(0.1, 0.667 * (L.H || 0)) / k;          // (the water on a crest stands about two thirds of the head deep)
+    for (const c of L.cells) { pass[c] = 1; if (L.alongX) u[c] = sp; else v[c] = sp; }
+    T.passAny = true;
+  }
+}
 const FREE_FOLLOW = 0.03, FREE_FOLLOW_MIN = 0.3;      // (in water shallower than 0.3 m the measure is 3% of 0.3 m: the inflow's own unsteadiness moves the surface a few millimetres)
 function terrainFreeOn() { const T = terrain; return !!(T && T.free && terrainDischarge() > 0); }
 function terrainFreeStart() {
   const T = terrain; T.eta = new Float32Array(NX * NY); T.wet = null; T.etaBuilt = new Float32Array(NX * NY);
+  terrainWalls();
   const wet = new Uint8Array(NX * NY);
-  for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) { const q = (i - 1) + NX * (j - 1), lv = terrainLevel(i); T.eta[q] = lv; wet[q] = lv - terrainGround(i, j) >= TERRAIN_DRY_M ? 1 : 0; }
+  for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) { const q = (i - 1) + NX * (j - 1), lv = terrainLevel(i); T.eta[q] = lv; wet[q] = lv - terrainFreeGround(i, j) >= TERRAIN_DRY_M ? 1 : 0; }
   T.wet = wet; T.etaBuilt.set(T.eta); T.freeNo++; T.freeStartNo = (T.freeStartNo || 0) + 1;
 }
 // what is wet under the surface as it is now; true if any cell changed
@@ -426,7 +539,7 @@ function terrainFreeWet() {
   if (!T.wet0 || T.wet0.length !== wet.length) T.wet0 = new Uint8Array(wet.length);
   const was = T.wet0; was.set(wet);
   for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) {
-    const q = (i - 1) + NX * (j - 1), g = terrainGround(i, j);
+    const q = (i - 1) + NX * (j - 1), g = terrainFreeGround(i, j);
     if (!(g === g)) { if (wet[q]) { wet[q] = 0; changed = true; } continue; }
     if (was[q]) { if (eta[q] - g < 0.5 * TERRAIN_DRY_M) { wet[q] = 0; changed = true; } continue; }
     let m = -Infinity;
@@ -450,11 +563,11 @@ function terrainFreeFollow() {
   for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) {
     const q = (i - 1) + NX * (j - 1); if (!wet[q]) continue;
     nWet++;
-    const g = terrainGround(i, j), d = eta[q] - g;
+    const g = terrainFreeGround(i, j), d = eta[q] - g;
     if (d < 0.5 * TERRAIN_DRY_M || Math.abs(eta[q] - etaBuilt[q]) > FREE_FOLLOW * Math.max(FREE_FOLLOW_MIN, etaBuilt[q] - g)) { need++; continue; }
     // a dry neighbour the water now stands over
-    if ((i < NX && !wet[q + 1] && eta[q] - terrainGround(i + 1, j) >= TERRAIN_DRY_M) || (i > 1 && !wet[q - 1] && eta[q] - terrainGround(i - 1, j) >= TERRAIN_DRY_M) ||
-        (j < NY && !wet[q + NX] && eta[q] - terrainGround(i, j + 1) >= TERRAIN_DRY_M) || (j > 1 && !wet[q - NX] && eta[q] - terrainGround(i, j - 1) >= TERRAIN_DRY_M)) need++;
+    if ((i < NX && !wet[q + 1] && eta[q] - terrainFreeGround(i + 1, j) >= TERRAIN_DRY_M) || (i > 1 && !wet[q - 1] && eta[q] - terrainFreeGround(i - 1, j) >= TERRAIN_DRY_M) ||
+        (j < NY && !wet[q + NX] && eta[q] - terrainFreeGround(i, j + 1) >= TERRAIN_DRY_M) || (j > 1 && !wet[q - NX] && eta[q] - terrainFreeGround(i, j - 1) >= TERRAIN_DRY_M)) need++;
   }
   if (!need || (need < 0.005 * nWet && T.freeSteps < 6 * GRID_K)) return;
   T.freeSteps = 0; terrainFreeWet(); etaBuilt.set(eta); T.freeNo++;
@@ -572,7 +685,8 @@ function rebuildTerrainDepth() {
     if (terrainDry(i, j)) { hm[c] = 0; continue; }
     let z = terrainGround(i, j);
     const lv = terrainLevelAt(i, j);
-    if (objHasSub && objSubM[c] > -Infinity) z = Math.max(z, lv + objSubM[c]);
+    if (T.free && T.wet) z = terrainFreeGround(i, j);          // (an object's top stands on the level you set, not on the surface worked out)
+    else if (objHasSub && objSubM[c] > -Infinity) z = Math.max(z, lv + objSubM[c]);
     if (hasDepo) { const x = (i + 0.5) * cellW, y = (j + 0.5) * cellH; z += M_PER_PX * 0.25 * (depoZ(x - qx, y - qy) + depoZ(x + qx, y - qy) + depoZ(x - qx, y + qy) + depoZ(x + qx, y + qy)); }
     hm[c] = Math.max(TERRAIN_DRY_M, lv - z);
     if (hm[c] > deep) deep = hm[c];
@@ -861,7 +975,9 @@ function macRebuild() {
   // Water connected to an outflow, found by a flood fill from the cells at the outflow faces. Water cut
   // off from it (a pond inside an obstacle, or a dam's pond until it spills) stands still.
   const stack = [];
-  for (const f of bnd) if (f[4] === 2) { const c = f[3]; if (macWet(c) && !active[c]) { active[c] = 1; stack.push(c); } }
+  // (under a worked-out surface water behind a wall is not cut off: it comes in, is stored, and rises to the wall's top)
+  const fromIn = terrainFreeOn() && !!terrain.wet;
+  for (const f of bnd) if (f[4] === 2 || fromIn) { const c = f[3]; if (macWet(c) && !active[c]) { active[c] = 1; stack.push(c); } }
   while (stack.length) {
     let c = stack.pop(), i = c % W, j = (c - i) / W;
     if (i > 1 && macWet(c-1) && !active[c-1]) { active[c-1] = 1; stack.push(c-1); }
@@ -947,6 +1063,7 @@ function macRebuild() {
       Adiag[c] = d + M.sigma;
     }
   }
+  if (terrain) terrainWeirBuild();
   M.nCells = n; M.mg = null; M.rebuildNo = (M.rebuildNo || 0) + 1;            // the multigrid levels are built from this matrix when a finer grid asks for them
   // (the incomplete Cholesky factors and the column sums are the first grid's solver's: the finer grids use
   // multigrid, on the CPU or on the card, and do not pay for them)
@@ -1415,6 +1532,7 @@ function velocityStep() {
     const P = M.p, eta = free.eta, lv = free.level, ib = 1 / M.beta;
     for (let k = 0; k < M.nCells; k++) { const c = M.cells[k], i = c % W, q = (i - 1) + NX * ((c - i) / W - 1); P[c] = (eta[q] - lv) * ib; b[c] += M.sigma * P[c]; }
   }
+  if (free) terrainWeirStep(b);
   macSolve(b);
   const P = M.p;
   if (free) {
@@ -1447,6 +1565,7 @@ function macFinish() {
       u[c] = 0.5 * (uF[c-1] + uF[c]);
       v[c] = 0.5 * (vF[c-W] + vF[c]);
     }
+  if (terrain && terrain.pass) terrainWeirShow();
   setBnd(1, u); setBnd(2, v);
   M.uLast.set(u); M.vLast.set(v);
   if (terrain && terrain.erosion) bedStep();
@@ -1567,7 +1686,16 @@ function riverGpuActive() { const g = riverGpu, M = mac; return g.want && g.stat
 // rebuild of the matrix is not a reason to throw the steps in flight away (the depth changes every few frames
 // as the grains settle): their faces are taken, the faces the new mask closes are stopped, and the card is
 // given the faces again with its new fields. Faces written by something else do send them away.
-const RIVER_GPU_FLIGHT = 3;
+let RIVER_GPU_FLIGHT = 3;          // (a let, so a check can ask for one step at a time)
+// what the weirs move this step, for the card's right-hand side (null when no wall spills and none did)
+function riverGpuSrc() {
+  const g = riverGpu, M = mac, T = terrain;
+  if (!(M.sigma > 0 && T && T.eta && T.weirs && T.weirs.length)) { if (!g.srcOn) return null; g.srcOn = false; return new Float32Array(SIZE); }
+  if (!g.src || g.src.length !== SIZE) g.src = new Float32Array(SIZE);
+  g.src.fill(0); const any = terrainWeirStep(g.src);
+  if (!any && !g.srcOn) return null;
+  g.srcOn = any; return g.src;
+}
 function riverGpuStep(dirty) {
   const g = riverGpu, M = mac;
   if ((g.nx !== NX || g.ny !== NY) && g.flight > 0) { g.gen++; g.result = null; return; }      // steps for the old grid are still out: its buffers are not taken from under them
@@ -1580,8 +1708,10 @@ function riverGpuStep(dirty) {
     M.uF.set(out.uF); M.vF.set(out.vF);
     // a free surface: the card's pressure is the surface. Only in the cells that were water when the card was
     // given its fields: a cell flooded here since then keeps the level it was flooded to.
-    if (out.p && M.sigma > 0 && terrain && terrain.eta && g.act) {
-      const eta = terrain.eta, lv = terrain.level, be = M.beta, W = NX + 2, act = g.act;
+    // (by the scale the card was given its surface in: after the depths are made again the page's scale is
+    // another one, and steps still out are in the old)
+    if (out.p && M.sigma > 0 && terrain && terrain.eta && g.act && g.beta > 0) {
+      const eta = terrain.eta, lv = terrain.level, be = g.beta, W = NX + 2, act = g.act;
       for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) { const c = i + j * W; if (act[c]) eta[(i - 1) + NX * (j - 1)] = lv + be * out.p[c]; }
     }
     for (let c = 0; c < SIZE; c++) { if (!M.openU[c] && M.uF[c] !== 0) { M.uF[c] = 0; g.sync = true; } if (!M.openV[c] && M.vF[c] !== 0) { M.vF[c] = 0; g.sync = true; } }
@@ -1610,7 +1740,7 @@ function riverGpuStep(dirty) {
       const P = M.p, eta = terrain.eta, lv = terrain.level, ib = 1 / M.beta, W = NX + 2;
       P.fill(0);
       for (let k = 0; k < M.nCells; k++) { const c = M.cells[k], i = c % W; P[c] = (eta[(i - 1) + NX * ((c - i) / W - 1)] - lv) * ib; }
-      g.G.setFaces(M.uF, M.vF, P);
+      g.G.setFaces(M.uF, M.vF, P); g.beta = M.beta;
     } else if (g.wasFree) g.G.setFaces(M.uF, M.vF, null);          // back under the lid: not from the surface's pressure
     else g.G.setFaces(M.uF, M.vF);
     g.wasFree = !!free; g.sync = false;
@@ -1618,7 +1748,7 @@ function riverGpuStep(dirty) {
   if (g.flight >= RIVER_GPU_FLIGHT) return;
   const gen = g.gen, seq = ++g.seq, t0 = performance.now();
   g.flight++; g.asked++;
-  g.G.step({ adv: MAC_ADV * GRID_K, visc: Math.min(0.2, DT * VISC * NX * NY), bnd: macGpuBnd(), iterations: g.iters, sigma: M.sigma, pressure: M.sigma > 0 })
+  g.G.step({ adv: MAC_ADV * GRID_K, visc: Math.min(0.2, DT * VISC * NX * NY), bnd: macGpuBnd(), iterations: g.iters, sigma: M.sigma, pressure: M.sigma > 0, src: riverGpuSrc() })
     .then((out) => { g.flight--; g.ms = performance.now() - t0; if (gen === g.gen && seq > g.seqIn) { g.result = out; g.seqIn = seq; } })
     .catch((e) => { g.flight--; g.state = 'failed'; console.warn('The graphics card step failed and the CPU took over: ' + (e && e.message)); });
 }
@@ -2013,7 +2143,8 @@ function surfHud() {
   const wireLine = surfWireNote('site');
   const mm = (v) => (v < 0.01 ? (v * 1000).toFixed(0) + ' mm' : (v * 100).toFixed(0) + ' cm');
   const freeLine = U.etaStep > 0 ? ` · water surface up to ${mm(U.etaTop)} above the outflow level, a line every ${mm(U.etaStep)}` : '';
-  surfNote(`cells ${terrain.cell.toFixed(2)} m · ${(100 * st.wetShare).toFixed(0)}% under water, deepest ${st.deepest.toFixed(2)} m · ${sp}${freeLine}${bedLine}${wireLine ? ' · ' + wireLine : ''}`);
+  const weirLine = terrain.weirQ > 0.05 ? ` · ${terrain.weirQ.toFixed(terrain.weirQ < 10 ? 1 : 0)} m3/s over walls` : '';
+  surfNote(`cells ${terrain.cell.toFixed(2)} m · ${(100 * st.wetShare).toFixed(0)}% under water, deepest ${st.deepest.toFixed(2)} m · ${sp}${freeLine}${weirLine}${bedLine}${wireLine ? ' · ' + wireLine : ''}`);
 }
 // the scene keeps the terrain (heights in millimetres, null where there is no ground)
 function surfState() {
@@ -2192,7 +2323,7 @@ registerModel({
 
   // Flow cells an obstacle holds but water crosses: the crest of a spilling dam. The interface
   // lets grains through them and reads their speed. Null when nothing spills.
-  get passable() { return mac && mac.spilling ? mac.crest : null; },
+  get passable() { return terrain && terrain.passAny ? terrain.pass : (mac && mac.spilling ? mac.crest : null); },
 
   // Every object has a top, metres above the water, set with the slider beside the selected
   // object. Under the water it is a sill the river flows over; above it, a wall.
@@ -2209,7 +2340,13 @@ registerModel({
   // a second does not change the flow. Everything else that changes the depth still does so at once.)
   bedChanged() { if (GRID_K > 1) depthSoon = true; else depthDirty = true; },
   // Dry ground of a terrain is solid to the flow and to the grains.
-  solidCells(sol) { if (terrain) for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) if (terrainDry(i, j)) sol[IX(i, j)] = 1; },
+  solidCells(sol) {
+    if (!terrain) return;
+    // (under a worked-out surface the objects' tops are part of what floods and dries, and of the weirs)
+    if (terrain.free && terrain.wet && terrainWalls()) { terrainFreeWet(); depthDirty = true; if (mac) mac.built = false; }
+    for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) if (terrainDry(i, j)) sol[IX(i, j)] = 1;
+  },
+
 
   // The canvas changed size. gridResized() is the bed grids being re-derived for it.
   resized() {

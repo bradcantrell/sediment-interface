@@ -1068,6 +1068,37 @@ module.exports = function ({ app, S, check }) {
           "free surface: its lines of equal height lie where the surface has those heights, and not over dry cells",
           `${cl.n} lines at ${cl.levels.join(', ')} m, each within ${cl.off.toExponential(1)} cells of its place; an 18 cm range is drawn every ${(cl.step[0] * 100).toFixed(0)} cm, kept at 20 cm, ${(cl.step[2] * 100).toFixed(0)} cm at 1.2 m`);
       }
+      // walls as weirs (step 2c): a wall across the channel, its top 30 cm above the level set
+      if (app.run("typeof terrainWeirStep") === 'function') {
+        const zw = new Float32Array(nx * ny); for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) zw[i + nx * j] = Math.abs(j - ny / 2 + 0.5) < 35 ? -2 : 4;
+        const weir = (free, rot, thick, top, steps) => { globalThis.__tt = { z: zw, cell, level: 0, discharge: Q, manning: 0.03, free };
+          app.run(`friction = 0; fricDirty = true; inflowVel = 2.5; depoGrid.fill(0); obstacles = [{ type: 'rect', x: width * 0.5, y: height * 0.5, w: ${thick} * cellW, h: height * 3, rotation: ${rot}, top: ${top}, clips: [{ start: 0, dur: Infinity }] }];
+                   setTerrain(globalThis.__tt); buildSolidMask(); restartFlow(false)`);
+          for (let q = 0; q < steps; q++) app.run("simTime += DT; model.step()");
+          return JSON.parse(app.run(`JSON.stringify((() => { const T = terrain, M = mac, k = terrainSpeedScale(), mid = Math.round(NY / 2);
+            const sec = (i) => { let s = 0; for (let j = 1; j <= NY; j++) s += M.uF[IX(i, j)] * M.hU[IX(i, j)]; return s * k * T.dref * T.cell; };
+            const ws = T.weirs || []; let crest = 0, bad = 0, pass = 0; for (const L of ws) crest += L.w * T.cell; for (let c = 0; c < SIZE; c++) { if (!isFinite(u[c]) || !isFinite(v[c])) bad++; }
+            if (model.passable) for (let c = 0; c < SIZE; c++) if (model.passable[c]) pass++;
+            // the wall's own length across the channel, from its direction in cells
+            const th = ${rot} * Math.PI / 180, tx = Math.sin(th) / cellW, ty = Math.cos(th) / cellH, len = 70 * T.cell * Math.hypot(tx, ty) / Math.abs(ty);
+            return { up: T.eta ? T.eta[Math.round(NX * 0.2) + NX * (mid - 1)] : 0, q: [0.1, 0.3, 0.7, 0.9].map(f => sec(Math.round(NX * f))), links: ws.length, crest, len, over: T.weirQ || 0, bad, pass, solidWall: solid[IX(Math.round(NX / 2), mid)] }; })())`)); };
+        const head = (len) => Math.pow(Q / len / 1.705, 2 / 3);
+        const lidW = weir(false, 0, 3, 0.3, 200), w0 = weir(true, 0, 3, 0.3, 600), w1 = weir(true, 30, 3, 0.3, 600);
+        check(lidW.links === 0 && lidW.q.every(v => Math.abs(v) < 1) && w0.bad === 0 && w0.solidWall === 1 && w0.links === 70 && Math.abs(w0.crest / 175 - 1) < 0.01
+              && w0.q.every(v => Math.abs(v / Q - 1) < 0.015) && Math.abs(w0.over / Q - 1) < 0.015 && Math.abs((w0.up - 0.3) / head(175) - 1) < 0.04 && w0.pass > 100,
+          "free surface: the water rises behind a wall across the channel and spills over it as a weir, by the weir formula",
+          `under the given surface nothing passes the wall (${lidW.q.map(v => v.toFixed(1)).join(', ')} m3/s); worked out: the water stands ${((w0.up - 0.3) * 100).toFixed(1)} cm over the wall's top (the formula: ${(head(175) * 100).toFixed(1)} cm), ${w0.over.toFixed(1)} m3/s over a crest of ${w0.crest.toFixed(1)} m, sections ${w0.q.map(v => v.toFixed(1)).join(', ')}`);
+        check(w1.bad === 0 && Math.abs(w1.crest / w1.len - 1) < 0.04 && w1.q.every(v => Math.abs(v / Q - 1) < 0.02) && Math.abs((w1.up - 0.3) / head(w1.len) - 1) < 0.05,
+          "free surface: a wall askew to the grid spills over its own length, not its staircase's",
+          `crest ${w1.crest.toFixed(1)} m by the links, ${w1.len.toFixed(1)} m by the wall's direction (${w1.links} links); the water ${((w1.up - 0.3) * 100).toFixed(1)} cm over the top, the formula ${(head(w1.len) * 100).toFixed(1)} cm; sections ${w1.q.map(v => v.toFixed(1)).join(', ')}`);
+        // an object with its top under the level set is raised ground, at the height it was given
+        const sub = weir(true, 0, 6, -1.2, 500);
+        const subDepth = app.run("(() => { const T = terrain, mid = Math.round(NY / 2), i = Math.round(NX / 2); return depthGrid[IX(i, mid)] * T.dref - (T.eta[(i - 1) + NX * (mid - 1)] + 1.2); })()");
+        check(sub.bad === 0 && sub.links === 0 && sub.solidWall === 0 && sub.q.every(v => Math.abs(v / Q - 1) < 0.015) && Math.abs(subDepth) < 0.02,
+          "free surface: an object under the water stays at the height it was given as the surface moves",
+          `the water over it is the surface less its top to ${(Math.abs(subDepth) * 100).toFixed(1)} cm; sections ${sub.q.map(v => v.toFixed(1)).join(', ')}`);
+        app.run("obstacles = []; solidMaskDirty = true");
+      }
       // the choice is kept with the scene
       app.run("surfUI.free = true"); const keptFree = app.run("(() => { const st = surfState(); return st ? st.free : null; })()");
       app.run("surfUI.free = false; setTerrain(null); buildSolidMask(); rebuildDepthGrid(); restartFlow(false)");
