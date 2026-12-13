@@ -410,14 +410,15 @@ function terrainDry(i, j) {
 // The depths the solver uses (and what is wet) follow the surface when it has moved by FREE_FOLLOW of the
 // depth somewhere, or a cell should flood or dry: a cell floods when the water beside it stands
 // TERRAIN_DRY_M above its ground and dries when it holds less than half that.
-// Needs a discharge (the speeds must be real ones). Not yet: the card (the CPU takes the step), walls as weirs.
+// Needs a discharge (the speeds must be real ones). On the card the surface is the pressure it keeps from step
+// to step (flow_gpu.js, the rhs pass). Not yet: walls as weirs.
 const FREE_FOLLOW = 0.03, FREE_FOLLOW_MIN = 0.3;      // (in water shallower than 0.3 m the measure is 3% of 0.3 m: the inflow's own unsteadiness moves the surface a few millimetres)
 function terrainFreeOn() { const T = terrain; return !!(T && T.free && terrainDischarge() > 0); }
 function terrainFreeStart() {
   const T = terrain; T.eta = new Float32Array(NX * NY); T.wet = null; T.etaBuilt = new Float32Array(NX * NY);
   const wet = new Uint8Array(NX * NY);
   for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) { const q = (i - 1) + NX * (j - 1), lv = terrainLevel(i); T.eta[q] = lv; wet[q] = lv - terrainGround(i, j) >= TERRAIN_DRY_M ? 1 : 0; }
-  T.wet = wet; T.etaBuilt.set(T.eta); T.freeNo++;
+  T.wet = wet; T.etaBuilt.set(T.eta); T.freeNo++; T.freeStartNo = (T.freeStartNo || 0) + 1;
 }
 // what is wet under the surface as it is now; true if any cell changed
 function terrainFreeWet() {
@@ -1265,7 +1266,7 @@ function macDrag() {
 // face, the depth there, and the three drags of macDrag() as the factors it applies.
 function macGpuFields() {
   const M = mac, W = NX + 2, FU = new Float32Array(SIZE * 6), FV = new Float32Array(SIZE * 6);
-  const fric = updateFricDamp(), ko = K_OPEN * MAC_ADV * GRID_K;
+  const fric = updateFricDamp(), ko = (M.sigma > 0 ? 0 : K_OPEN) * MAC_ADV * GRID_K;      // (under a free surface the opening drag is left out, as in macDrag)
   const damp = (d, h) => (d !== 1 ? (h === 1 ? d : Math.pow(d, 1 / Math.max(h, 0.05))) : 1);
   for (let j = 0; j <= NY + 1; j++) for (let i = 0; i <= NX + 1; i++) {
     const c = IX(i, j), a = c * 6;
@@ -1553,7 +1554,7 @@ function riverGpuInit() {
   const sc = document.createElement('script'); sc.src = 'flow_gpu.js'; sc.onload = () => start().catch(fail); sc.onerror = fail;
   document.head.appendChild(sc);
 }
-function riverGpuActive() { const g = riverGpu, M = mac; return g.want && g.state === 'ready' && GRID_K > 1 && !!M && !M.nPond && !M.spilling && !(terrain && terrain.free); }
+function riverGpuActive() { const g = riverGpu, M = mac; return g.want && g.state === 'ready' && GRID_K > 1 && !!M && !M.nPond && !M.spilling; }
 // One frame of the step on the card. dirty: the faces here were changed by something other than the card.
 //
 // A card's answer takes about two frames to come back to the page, however fast the card is. So a step is
@@ -1571,10 +1572,18 @@ function riverGpuStep(dirty) {
   const g = riverGpu, M = mac;
   if ((g.nx !== NX || g.ny !== NY) && g.flight > 0) { g.gen++; g.result = null; return; }      // steps for the old grid are still out: its buffers are not taken from under them
   if (g.nx !== NX || g.ny !== NY) { g.G.setGrid(NX, NY); g.nx = NX; g.ny = NY; g.rebuildSeen = -1; dirty = true; }
+  const startNo = terrain && terrain.free ? terrain.freeStartNo || 0 : -1;
+  if (startNo !== g.freeStartSeen) { g.freeStartSeen = startNo; dirty = true; }      // the surface was started again here: what the card holds is the old one
   if (dirty) { g.sync = true; g.gen++; g.result = null; }           // the steps in flight were from another state: their faces are not taken
   if (g.result) {
     const out = g.result; g.result = null;
     M.uF.set(out.uF); M.vF.set(out.vF);
+    // a free surface: the card's pressure is the surface. Only in the cells that were water when the card was
+    // given its fields: a cell flooded here since then keeps the level it was flooded to.
+    if (out.p && M.sigma > 0 && terrain && terrain.eta && g.act) {
+      const eta = terrain.eta, lv = terrain.level, be = M.beta, W = NX + 2, act = g.act;
+      for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) { const c = i + j * W; if (act[c]) eta[(i - 1) + NX * (j - 1)] = lv + be * out.p[c]; }
+    }
     for (let c = 0; c < SIZE; c++) { if (!M.openU[c] && M.uF[c] !== 0) { M.uF[c] = 0; g.sync = true; } if (!M.openV[c] && M.vF[c] !== 0) { M.vF[c] = 0; g.sync = true; } }
     macStats.iters = g.iters; macStats.residual = out.residual; macStats.active = M.nCells;
     // as many iterations as the residual asks for: it cannot be looked at while the card works
@@ -1592,13 +1601,24 @@ function riverGpuStep(dirty) {
     if (fields) {
       const F = macGpuFields(); F.levels = FLOWGPU.buildLevels(NX, NY, M.Adiag, M.Ax, M.Ay);
       g.G.setFields(F); g.rebuildSeen = M.rebuildNo; g.fricSeen = (friction > 0 || fricGrid) ? friction : 0;
+      g.act = Uint8Array.from(M.active);
     }
-    g.G.setFaces(M.uF, M.vF); g.sync = false;
+    // under a free surface the card is given the surface too, as the pressure its solve starts from and the
+    // water each cell holds; under the lid the card's own last pressure is kept, as a start
+    const free = M.sigma > 0 && terrain && terrain.eta;
+    if (free) {
+      const P = M.p, eta = terrain.eta, lv = terrain.level, ib = 1 / M.beta, W = NX + 2;
+      P.fill(0);
+      for (let k = 0; k < M.nCells; k++) { const c = M.cells[k], i = c % W; P[c] = (eta[(i - 1) + NX * ((c - i) / W - 1)] - lv) * ib; }
+      g.G.setFaces(M.uF, M.vF, P);
+    } else if (g.wasFree) g.G.setFaces(M.uF, M.vF, null);          // back under the lid: not from the surface's pressure
+    else g.G.setFaces(M.uF, M.vF);
+    g.wasFree = !!free; g.sync = false;
   }
   if (g.flight >= RIVER_GPU_FLIGHT) return;
   const gen = g.gen, seq = ++g.seq, t0 = performance.now();
   g.flight++; g.asked++;
-  g.G.step({ adv: MAC_ADV * GRID_K, visc: Math.min(0.2, DT * VISC * NX * NY), bnd: macGpuBnd(), iterations: g.iters })
+  g.G.step({ adv: MAC_ADV * GRID_K, visc: Math.min(0.2, DT * VISC * NX * NY), bnd: macGpuBnd(), iterations: g.iters, sigma: M.sigma, pressure: M.sigma > 0 })
     .then((out) => { g.flight--; g.ms = performance.now() - t0; if (gen === g.gen && seq > g.seqIn) { g.result = out; g.seqIn = seq; } })
     .catch((e) => { g.flight--; g.state = 'failed'; console.warn('The graphics card step failed and the CPU took over: ' + (e && e.message)); });
 }

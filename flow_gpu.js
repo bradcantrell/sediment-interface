@@ -265,7 +265,7 @@ fn res(i: u32, j: u32) -> f32 {
   //   G.setGrid(nx, ny)
   //   G.setFields({ FU, FV, dist, levels })      // when the mask, the depth or the friction changes
   //   G.setFaces(uF, vF, p)                      // the state to start from (p null: from no pressure; left out: the card's own)
-  //   const out = await G.step({ adv, visc, bnd, iterations })      // { uF, vF, residual }
+  //   const out = await G.step({ adv, visc, bnd, iterations, sigma, pressure })      // { uF, vF, residual, p (if pressure) }
   //
   // It is model.js's velocityStep() pass for pass: advection of the faces by a walk back along the flow that
   // stops at walls, the edges' speeds, one explicit step of diffusion, the drags, the pressure solve above and
@@ -405,18 +405,23 @@ fn drag(x0: f32, f: u32, isU: bool) -> f32 {
     VF[c] = o;
   }
 }`,
-    // the right-hand side of the pressure system: what each cell of water gains through its faces, turned round
+    // the right-hand side of the pressure system: what each cell of water gains through its faces, turned round.
+    // Under a free surface (P.p0 = sigma, model.js "A free water surface") a cell also holds what it stored
+    // already: the pressure of the last solve, which is the surface, stays on the card from step to step.
     rhs: STEP_HEAD + `
 @group(0) @binding(3) var<storage, read> D: array<f32>;
 @group(0) @binding(4) var<storage, read> UF: array<f32>;
 @group(0) @binding(5) var<storage, read> VF: array<f32>;
 @group(0) @binding(6) var<storage, read_write> B: array<f32>;
+@group(0) @binding(7) var<storage, read> PR: array<f32>;
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) g: vec3<u32>) {
   let i = g.x + 1u; let j = g.y + 1u;
   if (i > P.nx || j > P.ny) { return; }
   let c = i + j * P.w; let W = P.w;
   if (D[c] <= 0.0) { B[c] = 0.0; return; }
-  B[c] = -(FU[c * 6u + 2u] * UF[c] - FU[(c - 1u) * 6u + 2u] * UF[c - 1u] + FV[c * 6u + 2u] * VF[c] - FV[(c - W) * 6u + 2u] * VF[c - W]);
+  var b = -(FU[c * 6u + 2u] * UF[c] - FU[(c - 1u) * 6u + 2u] * UF[c - 1u] + FV[c * 6u + 2u] * VF[c] - FV[(c - W) * 6u + 2u] * VF[c - W]);
+  if (P.p0 > 0.0) { b = b + P.p0 * PR[c]; }
+  B[c] = b;
 }`,
     // the pressure's gradient taken off the faces; an outflow face sees p = 0 half a cell out
     project: STEP_HEAD + `
@@ -464,7 +469,7 @@ fn drag(x0: f32, f: u32, isU: bool) -> f32 {
       const L0 = solver.fine(), bind = (name, bufs) => device.createBindGroup({ layout: pipes[name].getBindGroupLayout(0),
         entries: [{ binding: 0, resource: { buffer: uni } }, { binding: 1, resource: { buffer: B.FU } }, { binding: 2, resource: { buffer: B.FV } }].concat(bufs.map((b, q) => ({ binding: 3 + q, resource: { buffer: b } }))) });
       groups = { advect: bind('advect', [B.dist, B.uF, B.vF, B.uN, B.vN, B.bnd]), diffuse: bind('diffuse', [B.uN, B.vN, B.uF, B.vF]),
-                 rhs: bind('rhs', [L0.gD, B.uF, B.vF, L0.gRhs]), project: bind('project', [B.uF, B.vF, L0.gP]) };
+                 rhs: bind('rhs', [L0.gD, B.uF, B.vF, L0.gRhs, L0.gP]), project: bind('project', [B.uF, B.vF, L0.gP]) };
     }
     function setFaces(uF, vF, p) {
       device.queue.writeBuffer(B.uF, 0, f32(uF)); device.queue.writeBuffer(B.vF, 0, f32(vF));
@@ -473,7 +478,7 @@ fn drag(x0: f32, f: u32, isU: bool) -> f32 {
     // One step; resolves with the faces as they are after it. Steps may be asked for before earlier ones have
     // come back: the flow itself is on the card, and each step reads back into buffers of its own.
     async function step(o) {
-      const dv = new DataView(new ArrayBuffer(32)); dv.setUint32(0, nx, true); dv.setUint32(4, ny, true); dv.setUint32(8, W, true); dv.setFloat32(16, o.adv, true); dv.setFloat32(20, o.visc, true);
+      const dv = new DataView(new ArrayBuffer(32)); dv.setUint32(0, nx, true); dv.setUint32(4, ny, true); dv.setUint32(8, W, true); dv.setFloat32(16, o.adv, true); dv.setFloat32(20, o.visc, true); dv.setFloat32(24, o.sigma || 0, true);
       device.queue.writeBuffer(uni, 0, dv.buffer); device.queue.writeBuffer(B.bnd, 0, f32(o.bnd));
       const enc = device.createCommandEncoder(), gx = Math.ceil((nx + 1) / 8), gy = Math.ceil((ny + 1) / 8);
       const one = (name, x, y) => { const ps = enc.beginComputePass(); ps.setPipeline(pipes[name]); ps.setBindGroup(0, groups[name]); ps.dispatchWorkgroups(x, y); ps.end(); };
@@ -481,12 +486,14 @@ fn drag(x0: f32, f: u32, isU: bool) -> f32 {
       solver.encode(enc, o.iterations);
       one('project', gx, gy);
       const R = GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST, mine = n;
-      const t = rd.pop() || [device.createBuffer({ size: n * 4, usage: R }), device.createBuffer({ size: n * 4, usage: R }), device.createBuffer({ size: 32, usage: R })];
+      const t = rd.pop() || [device.createBuffer({ size: n * 4, usage: R }), device.createBuffer({ size: n * 4, usage: R }), device.createBuffer({ size: 32, usage: R }), device.createBuffer({ size: n * 4, usage: R })];
       enc.copyBufferToBuffer(B.uF, 0, t[0], 0, n * 4); enc.copyBufferToBuffer(B.vF, 0, t[1], 0, n * 4); enc.copyBufferToBuffer(solver.fine().gSc, 0, t[2], 0, 32);
+      if (o.pressure) enc.copyBufferToBuffer(solver.fine().gP, 0, t[3], 0, n * 4);          // the surface comes back with the faces
       device.queue.submit([enc.finish()]);
-      await Promise.all(t.map(b => b.mapAsync(GPUMapMode.READ)));
+      await Promise.all(t.map((b, q) => (q < 3 || o.pressure) && b.mapAsync(GPUMapMode.READ)));
       const out = { uF: new Float32Array(t[0].getMappedRange().slice(0)), vF: new Float32Array(t[1].getMappedRange().slice(0)), residual: new Float32Array(t[2].getMappedRange().slice(0))[3] };
-      for (const b of t) b.unmap();
+      if (o.pressure) out.p = new Float32Array(t[3].getMappedRange().slice(0));
+      for (let q = 0; q < t.length; q++) if (q < 3 || o.pressure) t[q].unmap();
       if (mine === n && rd) rd.push(t); else for (const b of t) b.destroy();      // the grid changed while it was out
       return out;
     }
