@@ -342,7 +342,7 @@ function terrainBedStep() {
   bedStats.time += tBed; bedStats.factor = tBed / dtReal; bedStats.eroded += ero * A; bedStats.filled += fil * A;
   bedStats.in += qIn * tBed; bedStats.out += qOut * tBed;
   // the water follows the bed: its depth is rebuilt every 12 steps, and what is wet and dry with it
-  if (++T.bedDirty >= 12) {
+  if (++T.bedDirty >= 12 * GRID_K) {             // (every 12 steps on the first grid; a finer grid's rebuild costs more and its cells' depths change as slowly)
     T.bedDirty = 0; T.top = undefined;
     let lo = 0, hi = 0; for (let q = 0; q < dz.length; q++) { if (dz[q] < lo) lo = dz[q]; if (dz[q] > hi) hi = dz[q]; }
     bedStats.min = lo; bedStats.max = hi;
@@ -508,6 +508,8 @@ function rebuildTerrainDepth() {
 // that sets it has changed. The solver rebuilds its matrix when depthVersion moves (30 to 40 ms on the finer
 // grids), so the version moves only when the depth that comes out is another depth.
 let depthWas = null, depthWasRef = NaN;
+let depthSoon = false, depthSoonFrame = 0;
+const DEPTH_SOON_FRAMES = 30;
 function rebuildDepthGrid() {
   depthDirty = false;
   const had = !!depthGrid, ref0 = terrain ? terrain.dref : NaN;
@@ -859,7 +861,9 @@ function macRebuild() {
     }
   }
   M.nCells = n; M.mg = null; M.rebuildNo = (M.rebuildNo || 0) + 1;            // the multigrid levels are built from this matrix when a finer grid asks for them
-  for (let k = 0; k < n; k++) {
+  // (the incomplete Cholesky factors and the column sums are the first grid's solver's: the finer grids use
+  // multigrid, on the CPU or on the card, and do not pay for them)
+  for (let k = 0; GRID_K === 1 && k < n; k++) {
     let c = cells[k];
     let a = Ax[c-1] * precon[c-1], b = Ay[c-W] * precon[c-W];
     let e = Adiag[c] - a * a - b * b
@@ -867,12 +871,12 @@ function macRebuild() {
     if (e < MAC_MIC_SIGMA * Adiag[c]) e = Adiag[c];
     precon[c] = e > 0 ? 1 / Math.sqrt(e) : 0;
   }
-  for (let k = 0; k < n; k++) { let c = cells[k]; M.Lx[c] = Ax[c] * precon[c]; M.Ly[c] = Ay[c] * precon[c]; M.colOf[k] = c % W; }
+  for (let k = 0; GRID_K === 1 && k < n; k++) { let c = cells[k]; M.Lx[c] = Ax[c] * precon[c]; M.Ly[c] = Ay[c] * precon[c]; M.colOf[k] = c % W; }
   // The column-sum system, for the preconditioner's coarse correction (see macSolve()):
   // A summed over each column of cells, a tridiagonal matrix with one unknown per column.
   // colD is its diagonal, colO couples column i to column i+1.
   M.colD.fill(0); M.colO.fill(0);
-  for (let k = 0; k < n; k++) {
+  for (let k = 0; GRID_K === 1 && k < n; k++) {
     let c = cells[k], i = c % W;
     M.colD[i] += Adiag[c] + 2 * Ay[c];
     M.colO[i] += Ax[c];
@@ -1199,6 +1203,7 @@ function macGpuBnd() {
 }
 function velocityStep() {
   const objChanged = riverObjects();   // a top or a submerged object may have changed the depth
+  if (depthSoon && typeof frameCount === 'number' && (GRID_K === 1 || frameCount - depthSoonFrame >= DEPTH_SOON_FRAMES || frameCount < depthSoonFrame)) { depthDirty = true; depthSoon = false; depthSoonFrame = frameCount; }
   if (depthDirty) rebuildDepthGrid();
   if (!mac) macAlloc();
   const M = mac, W = NX + 2;
@@ -1967,7 +1972,10 @@ registerModel({
   isSolid(ob) { return obTop(ob) > 0; },
 
   // The drawn bed or the deposit changed: the flow depth has to be rebuilt.
-  bedChanged() { depthDirty = true; },
+  // (On a finer grid a rebuild of the solver's matrix is dear, and this is called every time the bed surface is
+  // redrawn, as grains settle. There the depth is asked for again twice a second at most: what settles in half
+  // a second does not change the flow. Everything else that changes the depth still does so at once.)
+  bedChanged() { if (GRID_K > 1) depthSoon = true; else depthDirty = true; },
   // Dry ground of a terrain is solid to the flow and to the grains.
   solidCells(sol) { if (terrain) for (let j = 1; j <= NY; j++) for (let i = 1; i <= NX; i++) if (terrainDry(i, j)) sol[IX(i, j)] = 1; },
 
