@@ -113,6 +113,34 @@ function surfShore(data, nx, ny, wet) {
     }
   }
 }
+// Lines of equal height over a grid of cells (the water surface where it is worked out): val[q] the height at
+// the centre of cell q, has[q] whether the cell counts (is under water). Returns one entry a height, lowest
+// first: { level, seg }, seg a flat list of x0, y0, x1, y1 in cells, measured from the centre of the first cell.
+// Found square by square between four cell centres that all count (marching squares).
+function surfContourLines(val, has, nx, ny, step) {
+  const by = new Map();
+  for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    const q = i + nx * j; if (!has[q] || !has[q + 1] || !has[q + nx] || !has[q + nx + 1]) continue;
+    const a = val[q], b = val[q + 1], c = val[q + nx + 1], d = val[q + nx];          // round the square: NW, NE, SE, SW
+    const lo = Math.min(a, b, c, d), hi = Math.max(a, b, c, d);
+    for (let k = Math.floor(lo / step) + 1; k * step <= hi; k++) {
+      const L = k * step, pts = [];
+      const cross = (v0, v1, x0, y0, x1, y1) => { if ((v0 < L) !== (v1 < L)) { const t = (L - v0) / (v1 - v0); pts.push(x0 + t * (x1 - x0), y0 + t * (y1 - y0)); } };
+      cross(a, b, i, j, i + 1, j); cross(b, c, i + 1, j, i + 1, j + 1); cross(c, d, i + 1, j + 1, i, j + 1); cross(d, a, i, j + 1, i, j);
+      if (pts.length < 4) continue;
+      let seg = by.get(k); if (!seg) by.set(k, seg = []);
+      seg.push(pts[0], pts[1], pts[2], pts[3]); if (pts.length === 8) seg.push(pts[4], pts[5], pts[6], pts[7]);
+    }
+  }
+  return Array.from(by.keys()).sort((x, y) => x - y).map(k => ({ level: k * step, seg: by.get(k) }));
+}
+// A round interval for about ten lines over a range of heights (1, 2 or 5 times a power of ten, 2 mm at least).
+// The one in use is kept while it still gives 4 to 16 lines, so the lines do not jump as the surface settles.
+function surfContourStep(range, now) {
+  if (now > 0 && range / now >= 4 && range / now <= 16) return now;
+  const raw = Math.max(range, 1e-6) / 10, p = Math.pow(10, Math.floor(Math.log10(raw))), m = raw / p;
+  return Math.max(0.002, (m < 1.5 ? 1 : m < 3.5 ? 2 : m < 7.5 ? 5 : 10) * p);
+}
 function surfImage(canvas, grid, level) {
   canvas.width = grid.nx; canvas.height = grid.ny;
   const g = canvas.getContext('2d'), im = g.createImageData(grid.nx, grid.ny), r = surfRange(grid.z);

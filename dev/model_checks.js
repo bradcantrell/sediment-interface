@@ -1056,6 +1056,18 @@ module.exports = function ({ app, S, check }) {
       check(lidN.shelf === 0 && nar.shelf > 200 && nar.wet > lidN.wet + 200 && (!narRef || Math.abs(nar.shelf / narRef.shelf - 1) < 0.35),
         "free surface: the water backed up floods ground that stood above the given level",
         `a shelf 8 cm above the level: no cell of it under water with the lid, ${nar.shelf} cells with the free surface` + (narRef ? ` (the explicit solver: ${narRef.shelf})` : ''));
+      // the surface is drawn as lines of equal height: on a plane that falls 1 cm a cell they are straight, one every five cells
+      if (app.run("typeof surfContourLines") === 'function') {
+        const cl = JSON.parse(app.run(`JSON.stringify((() => { const nx = 40, ny = 12, v = new Float32Array(nx * ny), has = new Uint8Array(nx * ny).fill(1);
+          for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) v[i + nx * j] = 0.01 * i + 0.003;
+          for (let j = 0; j < ny; j++) has[20 + nx * j] = j < 6 ? 0 : 1;          // dry cells: no line through them
+          const L = surfContourLines(v, has, nx, ny, 0.05); let off = 0, dry = 0;
+          for (const ln of L) for (let k = 0; k < ln.seg.length; k += 2) { off = Math.max(off, Math.abs(ln.seg[k] - (ln.level - 0.003) / 0.01)); if (Math.abs(ln.seg[k] - 20) < 1 && ln.seg[k + 1] < 6) dry++; }
+          return { n: L.length, levels: L.map(l => +l.level.toFixed(3)), off, dry, step: [surfContourStep(0.18, 0), surfContourStep(0.2, 0.02), surfContourStep(1.2, 0.02)] }; })())`));
+        check(cl.n === 7 && Math.abs(cl.levels[0] - 0.05) < 1e-6 && cl.off < 1e-3 && cl.dry === 0 && Math.abs(cl.step[0] - 0.02) < 1e-9 && cl.step[1] === 0.02 && Math.abs(cl.step[2] - 0.1) < 1e-9,
+          "free surface: its lines of equal height lie where the surface has those heights, and not over dry cells",
+          `${cl.n} lines at ${cl.levels.join(', ')} m, each within ${cl.off.toExponential(1)} cells of its place; an 18 cm range is drawn every ${(cl.step[0] * 100).toFixed(0)} cm, kept at 20 cm, ${(cl.step[2] * 100).toFixed(0)} cm at 1.2 m`);
+      }
       // the choice is kept with the scene
       app.run("surfUI.free = true"); const keptFree = app.run("(() => { const st = surfState(); return st ? st.free : null; })()");
       app.run("surfUI.free = false; setTerrain(null); buildSolidMask(); rebuildDepthGrid(); restartFlow(false)");

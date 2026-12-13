@@ -90,8 +90,9 @@ by what the bed's friction takes, backs up above a narrows, and floods or leaves
 falls. The same solve does both (a semi-implicit free surface, after Casulli 1990), so the step is as long
 as the lid's. Hydraulic jumps and bores come out smeared. On the finer grids the card takes this step as it takes the
 lid's: the surface is the pressure the card keeps from step to step, and it comes back to the page with the
-speeds (`dev/gpu/free_check.js` sets the card's surface beside the CPU's). Walls with a height are not yet
-weirs.
+speeds (`dev/gpu/free_check.js` sets the card's surface beside the CPU's). The worked-out surface is drawn on the site as thin blue lines of equal water height, close
+together where the surface falls fast, each marked with its height above the outflow level, and the site's
+note gives the interval. Walls with a height are not yet weirs.
 
 `flow_swe.js` is a second, explicit shallow-water solver for the same grid. No page loads it: it is the
 reference the page's free surface is checked against, and is itself checked against cases with known

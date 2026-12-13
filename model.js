@@ -1913,7 +1913,8 @@ function surfRenderBed(g) {
   const U = surfUI, T = terrain;
   if (!T) return;
   const grid = (U.fine && U.fine.z.length === NX * NY * SURF_FINE * SURF_FINE) ? U.fine : { z: T.z, nx: NX, ny: NY };
-  const sig = [grid.nx, T.level, T.levelUp, T.dz ? bedStats.time : 0, T.freeNo].join();
+  const drawn = !!(T.free && T.eta && T.wet && U.showSurface !== false);          // a worked-out surface is drawn, and followed as it moves
+  const sig = [grid.nx, T.level, T.levelUp, T.dz ? bedStats.time : 0, T.freeNo, drawn ? U.etaDraw : -1].join();
   if (!U.bedCanvas) U.bedCanvas = document.createElement('canvas');
   if (sig !== U.bedSig) {
     U.bedCanvas.width = grid.nx; U.bedCanvas.height = grid.ny;
@@ -1942,6 +1943,35 @@ function surfRenderBed(g) {
     const wire = surfWireCanvas('site', U.shownWin, NX * cellW, NY * cellH);       // the window the site was cut with
     if (wire) { ctx.globalAlpha = 1; ctx.drawImage(wire, cellW, cellH, NX * cellW, NY * cellH); }
     ctx.restore();
+    // a worked-out water surface: thin lines of equal height on the water, close together where it falls
+    // fast, each marked once with its height above the outflow level. A blue the ground's slate does not have.
+    U.etaStep = 0; U.etaTop = 0;
+    if (drawn && ctx.beginPath) {
+      // (the range without its extremes, as for the ground: a few cells at a shore stand apart from the rest)
+      const eta = T.eta, wet = T.wet, vs = [];
+      for (let q = 0; q < eta.length; q++) if (wet[q]) vs.push(eta[q]);
+      vs.sort((a, b) => a - b);
+      const lo = vs.length ? vs[Math.floor(vs.length * 0.01)] : 0, hi = vs.length ? vs[Math.floor(vs.length * 0.99)] : 0;
+      if (hi > lo) {
+        if (!U.etaRel || U.etaRel.length !== eta.length) U.etaRel = new Float32Array(eta.length);
+        for (let q = 0; q < eta.length; q++) U.etaRel[q] = eta[q] - T.level;
+        U.etaStep = U.etaStepNow = surfContourStep(hi - lo, U.etaStepNow); U.etaTop = hi - T.level;
+        const lines = surfContourLines(U.etaRel, wet, NX, NY, U.etaStep), X = (x) => (x + 1.5) * cellW, Y = (y) => (y + 1.5) * cellH;
+        ctx.save(); ctx.strokeStyle = 'rgba(24, 92, 156, 0.85)'; ctx.fillStyle = 'rgba(16, 72, 130, 1)'; ctx.lineWidth = 1.2; ctx.font = 'bold 10px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        const marks = [];
+        for (const ln of lines) {
+          const s = ln.seg; ctx.beginPath();
+          for (let k = 0; k < s.length; k += 4) { ctx.moveTo(X(s[k]), Y(s[k + 1])); ctx.lineTo(X(s[k + 2]), Y(s[k + 3])); }
+          ctx.stroke();
+          if (s.length >= 40 && ctx.fillText) {          // (a line of a few cells is not marked)
+            const k = 4 * Math.floor(s.length / 8), v = ln.level, t = (v > 0 ? '+' : '') + (U.etaStep < 0.01 ? (v * 1000).toFixed(0) + ' mm' : (v * 100).toFixed(0) + ' cm');
+            const mx = X(0.5 * (s[k] + s[k + 2])), my = Y(0.5 * (s[k + 1] + s[k + 3])) - 7;
+            if (!marks.some(m => Math.abs(m[0] - mx) < 48 && Math.abs(m[1] - my) < 13)) { marks.push([mx, my]); ctx.fillText(t, mx, my); }          // (not one mark over another)
+          }
+        }
+        ctx.restore();
+      }
+    }
   }
   g.noStroke();
   const step = 8;
@@ -1969,6 +1999,8 @@ function surfHud() {
   const U = surfUI;
   if (terrain && typeof bedMode !== 'undefined' && bedMode) toggleBedMode();      // M opens the bed editor: not on a terrain
   if (terrain && terrain.erosion && terrain.dz && !U.placing && U.frame % 30 === 15) updateBedBuffer();     // the bed's picture follows the bed
+  // a worked-out water surface moves without the bed: its lines and the water's edge are drawn again as it does
+  else if (terrain && terrain.free && terrain.eta && !U.placing && U.frame % 45 === 20 && !(typeof paused !== 'undefined' && paused)) { U.etaDraw = (U.etaDraw || 0) + 1; updateBedBuffer(); }
   if (!terrain || U.placing || (U.frame++ % 20)) return;
   const st = terrainStats(); if (!st) return;
   const sp = terrainDischarge() > 0 ? `${st.discharge.toFixed(0)} m3/s in through ${st.inflowWidth.toFixed(0)} m at ${st.inflowSpeed.toFixed(2)} m/s; mean ${st.meanSpeed.toFixed(2)}, fastest ${st.maxSpeed.toFixed(2)} m/s` : `inflow ${st.inflowWidth.toFixed(0)} m wide; set a discharge to read speeds in m/s`;
@@ -1979,7 +2011,9 @@ function surfHud() {
                                      : ' · erosion needs a discharge';
   }
   const wireLine = surfWireNote('site');
-  surfNote(`cells ${terrain.cell.toFixed(2)} m · ${(100 * st.wetShare).toFixed(0)}% under water, deepest ${st.deepest.toFixed(2)} m · ${sp}${bedLine}${wireLine ? ' · ' + wireLine : ''}`);
+  const mm = (v) => (v < 0.01 ? (v * 1000).toFixed(0) + ' mm' : (v * 100).toFixed(0) + ' cm');
+  const freeLine = U.etaStep > 0 ? ` · water surface up to ${mm(U.etaTop)} above the outflow level, a line every ${mm(U.etaStep)}` : '';
+  surfNote(`cells ${terrain.cell.toFixed(2)} m · ${(100 * st.wetShare).toFixed(0)}% under water, deepest ${st.deepest.toFixed(2)} m · ${sp}${freeLine}${bedLine}${wireLine ? ' · ' + wireLine : ''}`);
 }
 // the scene keeps the terrain (heights in millimetres, null where there is no ground)
 function surfState() {
