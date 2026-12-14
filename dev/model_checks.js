@@ -790,6 +790,31 @@ module.exports = function ({ app, S, check }) {
       check(inGap < -0.05 && Math.abs(wide) < 0.2 * Math.abs(inGap) && below > 0.01, "bed: where banks narrow the channel the faster water scours, and the sand settles where it widens again",
         `after ${(gap.st.time / 3600).toFixed(1)} h: ${(inGap * 100).toFixed(0)} cm in the narrows, ${(wide * 100).toFixed(1)} cm upstream of it, +${(below * 100).toFixed(0)} cm below it`);
 
+      // hard ground (stage 3, step 3b): the same narrows with its bed marked hard. The rock is not cut, the scour
+      // moves to the sand below it, and the books still balance.
+      {
+        const hardMask = (fn) => { const h = new Uint8Array(NX * NY); for (let j = 0; j < NY; j++) for (let i = 0; i < NX; i++) h[i + NX * j] = fn(i + 1, j + 1) ? 1 : 0; return h; };
+        const rock = bed((i, j) => (i > 70 && i <= 90 && (j <= 30 || j > 60)) ? 1 : -2, { discharge: 150, hard: hardMask((i) => i > 66 && i <= 94) }, 500);
+        let lowHard = 0, lowSand = 0; for (let j = 31; j <= 60; j++) for (let i = 1; i <= NX; i++) { const v = dzAt(rock, i, j); if (i > 66 && i <= 94) lowHard = Math.min(lowHard, v); else lowSand = Math.min(lowSand, v); }
+        const volR = rock.dz.reduce((p, q) => p + q, 0) * 2.5 * 2.5 * 0.6;
+        check(inGap < -0.05 && lowHard > -1e-6 && lowSand < -0.02 && Math.abs(volR - (rock.st.in - rock.st.out)) < 0.02 * Math.max(1, rock.st.eroded),
+          "hard ground: the water does not cut it, the scour goes to the sand beside it, and no sand is made or lost",
+          `the narrows cut ${(-inGap * 100).toFixed(0)} cm in sand and ${(-lowHard * 1000).toFixed(2)} mm in rock; the sand outside the rock is cut ${(-lowSand * 100).toFixed(0)} cm; bed volume changed ${volR.toFixed(2)} m3, sand in less out ${(rock.st.in - rock.st.out).toFixed(2)} m3`);
+        // sand crosses a band of rock in a level channel: a thin sheet lies on it and the bed below is fed
+        const band = bed(() => -2, { discharge: 450, hard: hardMask((i) => i > 60 && i <= 100) }, 900);
+        let onMin = Infinity, onMax = -Infinity; for (let i = 61; i <= 100; i++) { const v = dzAt(band, i, 45); onMin = Math.min(onMin, v); onMax = Math.max(onMax, v); }
+        const volB = band.dz.reduce((p, q) => p + q, 0) * 2.5 * 2.5 * 0.6, fed = dzAt(band, 130, 45);
+        check(onMin > -1e-6 && onMax > 0.002 && onMax < 0.08 && Math.abs(volB - (band.st.in - band.st.out)) < 0.02 * Math.max(1, band.st.in) && band.st.out > 0.5 * band.st.in && Math.abs(fed) < 0.1,
+          "hard ground: sand from upstream crosses a band of rock as a thin sheet and goes on downstream",
+          `after ${(band.st.time / 3600).toFixed(1)} h the sheet on the rock is ${(onMin * 1000).toFixed(1)} to ${(onMax * 1000).toFixed(1)} mm thick; sand in ${band.st.in.toFixed(2)} m3, out ${band.st.out.toFixed(2)} m3; the bed 75 m below the rock changed ${(fed * 100).toFixed(1)} cm`);
+        // a hard bank does not slide into the scour beside it
+        const slid = app.run(`(() => { const z = new Float32Array(NX * NY).fill(-2); setTerrain({ z, cell: 2.5, level: 0, erosion: true }); const T = terrain; T.dz = new Float32Array(NX * NY);
+          const q0 = 79 + NX * 44; T.dz[q0] = -3; const h = new Uint8Array(NX * NY); h[q0 - 1] = 1; h[q0 - NX] = 1; terrainHardSet(h); for (let q = 0; q < 200; q++) terrainSlump();
+          return [T.dz[q0 - 1], T.dz[q0 - NX], T.dz[q0 + 1], T.dz[q0 + NX]]; })()`);
+        check(slid[0] === 0 && slid[1] === 0 && slid[2] < -0.1 && slid[3] < -0.1, "hard ground: beside a hole the sand slides in and the rock stands",
+          `the rock cells moved ${slid[0]} and ${slid[1]} m, the sand cells ${slid[2].toFixed(2)} and ${slid[3].toFixed(2)} m`);
+      }
+
       // shallow margins: a channel 3 m deep between shelves under 30 cm of water, the river let in at one speed across
       // all of it, so the shelves' water arrives faster than they can keep it and drops its sand. The shelves build
       // up, but never out of the water: sand a cell has no room for goes on downstream, the section the river
@@ -1166,6 +1191,32 @@ module.exports = function ({ app, S, check }) {
         app.run("setFlowGrid(1)"); const v3 = JSON.parse(app.run("JSON.stringify({ fill: terrain.sculptFill, nx: NX })"));
         check(v2.nx > nx && Math.abs(v2.fill / v1.fill - 1) < 0.05 && Math.abs(v2.mid - v1.mid) < 0.1 && v3.nx === nx && Math.abs(v3.fill / v1.fill - 1) < 0.05,
           "sculpting: it is carried to a finer grid and back", `${v1.fill.toFixed(0)} m3 filled at ${nx} cells, ${v2.fill.toFixed(0)} at ${v2.nx}, ${v3.fill.toFixed(0)} back at ${v3.nx}`);
+      }
+      // hard ground marked with the brush is kept with the site, and a model's layer named for it is hard ground
+      {
+        start(false);
+        const hd = JSON.parse(app.run(`JSON.stringify((() => { const n = terrainHardPaint((${ci} + 0.5) * cellW, (${mid} + 0.5) * cellH, 6 * cellW, true); terrainHardChanged(); const area = terrain.hardArea;
+          const off = terrainHardPaint((${ci} + 0.5) * cellW, (${mid} + 0.5) * cellH, 2 * cellW, false); terrainHardChanged(); const area2 = terrain.hardArea, nan = terrainHardPaint(3 * cellW, 3.5 * cellH, 2 * cellW, true);
+          terrainHardChanged(); const st = JSON.parse(JSON.stringify(surfState())), ex = surfExportState(), was = Uint8Array.from(terrain.hard);
+          surfRestore(st); let bad = 0; for (let q = 0; q < was.length; q++) if ((terrain.hard ? terrain.hard[q] : 0) !== was[q]) bad++;
+          const a1 = terrain.hardArea; setFlowGrid(2); const a2 = terrain.hardArea; setFlowGrid(1); const a3 = terrain.hardArea;
+          return { n, area, off, area2, typ: typeof st.hard, len: st.hard.length, ex: 'hard' in ex, bad, a1, a2, a3, nanHard: [0, 1, 2, 3, 4, 5].some(i => was[i + NX * 2]) }; })())`));
+        check(hd.n > 80 && Math.abs(hd.area - Math.PI * 36 * 6.25) < 0.1 * hd.area && hd.off > 5 && hd.area2 < hd.area && hd.typ === 'string' && hd.len === nx * ny && !hd.ex && hd.bad === 0 && !hd.nanHard
+              && Math.abs(hd.a2 / hd.a1 - 1) < 0.08 && Math.abs(hd.a3 / hd.a1 - 1) < 0.08,
+          "hard ground: the brush marks it and rubs it off, it is saved with the site, carried to a finer grid and back, and left out of a case",
+          `${hd.n} cells marked (${hd.area.toFixed(0)} m2), ${hd.off} rubbed off; restored with ${hd.bad} cells different; ${hd.a1.toFixed(0)} m2 at ${nx} cells, ${hd.a2.toFixed(0)} on the finer grid, ${hd.a3.toFixed(0)} back`);
+        if (app.run("typeof SURFACE !== 'undefined' && !!SURFACE.parseOBJ")) {
+          const quad = (name, x0, y0, x1, y1, zz, k) => `g ${name}\nv ${x0} ${y0} ${zz}\nv ${x1} ${y0} ${zz}\nv ${x1} ${y1} ${zz}\nv ${x0} ${y1} ${zz}\nf ${k + 1} ${k + 2} ${k + 3}\nf ${k + 1} ${k + 3} ${k + 4}\n`;
+          globalThis.__obj = quad('terrain', 0, 0, 400, 225, -2, 0) + quad('rock_shelf', 100, 50, 200, 150, -1.5, 4) + quad('pier', 300, 100, 310, 110, 1, 8);
+          const ml = JSON.parse(app.run(`JSON.stringify((() => { const U = surfUI, m = SURFACE.parseOBJ(globalThis.__obj); U.mesh = m; U.name = 't'; U.win = { cx: 200, cy: 112.5, length: 400, width: 400 * NY / NX, rotation: 0 }; U.fresh = true; U.level = 0; U.levelUp = null; U.discharge = 0; U.openings = null; U.byHand = false;
+            surfApply(); const T = terrain; let zin = 0, n = 0; for (let q = 0; q < T.z.length; q++) if (T.hard && T.hard[q]) { n++; zin += T.z[q]; }
+            const r = { area: T.hardArea || 0, z: n ? zin / n : null, objs: obstacles.filter(o => o.fromModel).map(o => o.name), names: ['rock_shelf', 'Paving 2', 'terrain', 'bedrock', 'riprap'].map(surfHardName) };
+            obstacles = []; return r; })())`));
+          check(Math.abs(ml.area / 10000 - 1) < 0.06 && Math.abs(ml.z + 1.5) < 0.01 && ml.objs.length === 1 && ml.objs[0] === 'pier' && ml.names.join() === 'true,true,false,false,true',
+            "hard ground: a layer of the model named for it (rock, paving, riprap ...) is part of the ground and marks it hard, and is not an object",
+            `${ml.area.toFixed(0)} m2 marked for a 100 m by 100 m layer, the ground there at ${ml.z == null ? '-' : ml.z.toFixed(2)} m; objects from the model: ${ml.objs.join(', ')}`);
+          app.run("surfUI.mesh = null; surfUI.win = null; surfUI.shownWin = null; surfUI.fine = null; surfUI.hardModel = null; surfUI.wires = null");
+        }
       }
       // under a worked-out surface: a bar raised across half the channel backs the water up
       start(true); steps(900); const f0 = JSON.parse(app.run("JSON.stringify({ up: terrain.eta[3 + NX * (Math.round(NY / 2) - 1)] })"));

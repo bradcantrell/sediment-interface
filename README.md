@@ -111,6 +111,14 @@ keeps the sculpting, **clear** the other way round. It is saved with the scene, 
 kept when the same window is run again, and an OpenFOAM case is given the sculpted ground. Ground raised
 through the water is land and a bank cut under it is water. The note counts the cut and the fill in cubic meters.
 
+Ground can be marked hard (stage 3, step 3b): rock, paving, a revetment. **hard ground** is a mode of the same
+brush (shift rubs it off), and a layer of the model whose name starts with rock, hard, paving, paved, pavement,
+stone, concrete, riprap or revetment is part of the ground and marks it hard, where it used to come in as an
+object. `terrain.hard` is one byte a cell. The bed does not go below hard ground. Sand can lie on it, and a
+cell with less than 5 cm of sand carries that share of what the flow could carry, none when bare (the fixed
+layer of Struiksma 1999, as Delft3D has it), so sand from upstream crosses rock as a thin sheet. Hard ground
+does not slump. It is drawn as a fine hatch, saved with the scene and left out of an OpenFOAM case.
+
 `flow_swe.js` is a second, explicit shallow-water solver for the same grid. No page loads it: it is the
 reference the page's free surface is checked against, and is itself checked against cases with known
 answers (`node dev/swe/swe_checks.js`). `dev/swe/lid_compare.js` sets a site under the lid beside the same
