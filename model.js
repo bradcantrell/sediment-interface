@@ -173,8 +173,65 @@ function setTerrain(t) {
   depthDirty = true; solidMaskDirty = true; objSig = null;
   if (mac) mac.built = false;
   if (t && t.openings) setTerrainOpenings(t.openings);
+  if (terrain && t.sculpt && t.sculpt.length === NX * NY) terrainSculptSet(t.sculpt);
   if (terrain && terrain.free) terrainFreeStart();
 }
+// ── Sculpting the ground (stage 3, step 3a, 2026-12-13) ──
+// A brush raises, lowers and smooths the imported ground while the river runs. What it does is kept as a
+// layer of its own, terrain.sculpt (metres a cell), apart from what the water cuts and builds (terrain.dz):
+// 'reset bed' undoes the water's work and leaves the sculpting, 'clear sculpting' the other way round.
+// terrain.z is the ground the river runs on, the imported heights (terrain.z0, kept from the first stroke)
+// with the sculpting on them, so everything that reads terrain.z reads the sculpted ground. Where the
+// model has no ground there is nothing to sculpt.
+let sculptMode = 0, sculptRate = 0.5;      // 0 off, 1 raise, 2 lower, 3 smooth; metres a second under the middle of the brush
+function terrainSculptSet(s) {
+  const T = terrain; if (!T) return;
+  if (!T.z0) { T.z0 = T.z; T.z = new Float32Array(T.z0); }
+  T.sculpt = s ? Float32Array.from(s) : null;
+  if (T.sculpt) for (let q = 0; q < T.z.length; q++) { if (!(T.z0[q] === T.z0[q])) T.sculpt[q] = 0; T.z[q] = T.z0[q] + T.sculpt[q]; }
+  else { T.z = T.z0; T.z0 = null; }
+  terrainSculptChanged();
+}
+function terrainSculptChanged() {
+  const T = terrain; if (!T) return;
+  T.top = undefined; T.sculptNo = (T.sculptNo || 0) + 1;
+  let cut = 0, fill = 0;
+  if (T.sculpt) for (let q = 0; q < T.sculpt.length; q++) { const v = T.sculpt[q]; if (v > 0) fill += v; else cut -= v; }
+  T.sculptCut = cut * T.cell * T.cell; T.sculptFill = fill * T.cell * T.cell;      // m3
+  depthDirty = true; solidMaskDirty = true; if (mac) mac.built = false;
+}
+// One touch of the brush at canvas point (x, y), r pixels wide. mode 1 raises and 2 lowers by amount metres
+// under the middle, falling off to nothing at the rim; mode 3 moves the ground a share (amount, 0 to 1) of
+// the way to the mean of its neighbours, the ground as it is now with the water's work on it. The flow is
+// told by terrainSculptChanged(), which the caller calls when it wants the river to answer (surfSculptFrame).
+function terrainSculpt(x, y, r, mode, amount) {
+  const T = terrain; if (!T || !(amount > 0)) return 0;
+  if (!T.sculpt) { T.z0 = T.z; T.z = new Float32Array(T.z0); T.sculpt = new Float32Array(NX * NY); }
+  const ci = x / cellW - 1.5, cj = y / cellH - 1.5, rx = Math.max(0.75, r / cellW), ry = Math.max(0.75, r / cellH);
+  const i0 = Math.max(0, Math.ceil(ci - rx)), i1 = Math.min(NX - 1, Math.floor(ci + rx)), j0 = Math.max(0, Math.ceil(cj - ry)), j1 = Math.min(NY - 1, Math.floor(cj + ry));
+  if (i1 < i0 || j1 < j0) return 0;
+  const gr = (i, j) => { const q = i + NX * j; return T.z[q] + (T.dz ? T.dz[q] : 0); };
+  let means = null;
+  if (mode === 3) {          // the means first, from the ground before this touch
+    means = new Float32Array((i1 - i0 + 1) * (j1 - j0 + 1));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      let sum = 0, n = 0;
+      for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const ii = i + a, jj = j + b; if (ii < 0 || jj < 0 || ii >= NX || jj >= NY) continue; const g = gr(ii, jj); if (g === g) { sum += g; n++; } }
+      means[(i - i0) + (i1 - i0 + 1) * (j - j0)] = n ? sum / n : NaN;
+    }
+  }
+  let n = 0;
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+    const q = i + NX * j; if (!(T.z0[q] === T.z0[q])) continue;
+    const dx = (i - ci) / rx, dy = (j - cj) / ry, d = Math.sqrt(dx * dx + dy * dy); if (d >= 1) continue;
+    const w = 0.5 * (1 + Math.cos(Math.PI * d));
+    if (mode === 3) { const m = means[(i - i0) + (i1 - i0 + 1) * (j - j0)]; if (m === m) T.sculpt[q] += (m - gr(i, j)) * Math.min(1, amount * w); }
+    else T.sculpt[q] += (mode === 2 ? -amount : amount) * w;
+    T.z[q] = T.z0[q] + T.sculpt[q]; n++;
+  }
+  return n;
+}
+function terrainSculptReset() { if (terrain && terrain.sculpt) terrainSculptSet(null); }
 // the ground under flow cell (i, j), metres, with deposit and submerged objects; NaN where there is none
 function terrainGround(i, j) {
   const q = (i - 1) + NX * (j - 1), z = terrain.z[q];
@@ -1912,6 +1969,9 @@ function surfApply() {
   surfMarked();
   U.fine = SURFACE.heightGrid(U.mesh, U.win, NX * SURF_FINE, NY * SURF_FINE);
   if (U.fresh) { obstacles = []; selectedIdx = -1; U.fresh = false; }     // moving the window later keeps what was placed on the site
+  // run again on the window the site was cut with: the sculpting stays. Another window is other ground.
+  const same = terrain && terrain.sculpt && terrain.sculpt.length === NX * NY && U.shownWin && ['cx', 'cy', 'length', 'width', 'rotation'].every(k => (U.shownWin[k] || 0) === (U.win[k] || 0));
+  U.sculptRestore = same ? terrain.sculpt : null;
   U.shownWin = Object.assign({}, U.win);          // the window this site was cut with: the wireframe is drawn for it
   surfStart(surfCellGrid(U.fine), U.win.length / NX);
   U.structures = surfStructures();
@@ -1985,9 +2045,10 @@ function riverGridChanged(k, from) {
   mac = null; depthGrid = null; depthDirty = true; objSig = null;
   if (T && !riverGridQuiet) {
     const dz = T.dz ? riverCells(T.dz, onx, ony) : null;
+    U.sculptRestore = T.sculpt ? riverCells(T.sculpt, onx, ony) : null;
     let z, cell = T.cell * onx / NX;
     if (U.mesh && U.shownWin) { U.fine = SURFACE.heightGrid(U.mesh, U.shownWin, NX * SURF_FINE, NY * SURF_FINE); z = surfCellGrid(U.fine); cell = U.shownWin.length / NX; }
-    else { z = riverCells(T.z, onx, ony); U.fine = null; }
+    else { z = riverCells(T.z0 || T.z, onx, ony); U.fine = null; }
     terrain = null;                       // the old grid's site is not read again
     U.dzRestore = dz; surfStart(z, cell);
   } else if (!T) { restartFlow(false); }
@@ -1998,8 +2059,8 @@ function riverGridChanged(k, from) {
 function surfStart(z, cell) {
   const U = surfUI;
   setTerrain({ z, cell, level: U.level, levelUp: U.levelUp, discharge: U.discharge, inflow: U.inflow, manning: U.manning, openings: U.openings,
-               erosion: U.erosion, grain: U.grain / 1000, morfac: U.morfac, dz: U.dzRestore || null, free: U.free });
-  U.dzRestore = null;
+               erosion: U.erosion, grain: U.grain / 1000, morfac: U.morfac, dz: U.dzRestore || null, free: U.free, sculpt: U.sculptRestore || null });
+  U.dzRestore = null; U.sculptRestore = null;
   model.renderBed = surfRenderBed; model.shownBedZ = terrainShownZ; U.bedSig = '';
   gridCeiling = 4; gridFrames = 0;       // another scene: the page may try the finer grids again
   model.bedTotal = (z, x, y) => depoZ(x, y);       // the drawn bed is not on the site: the grains feel the deposit only
@@ -2016,7 +2077,7 @@ function surfStart(z, cell) {
 function surfRemove() {
   const U = surfUI;
   surfPlace(false);
-  U.mesh = null; U.win = null; U.shownWin = null; U.wires = null; U.fine = null; U.ov = null; U.openings = null; U.byHand = false; U.inflow = null; U.erosion = false; U.free = false;
+  U.mesh = null; U.win = null; U.shownWin = null; U.wires = null; U.fine = null; U.ov = null; U.openings = null; U.byHand = false; U.inflow = null; U.erosion = false; U.free = false; sculptMode = 0; U.sculptAt = null;
   if (terrain) {
     setTerrain(null); delete model.renderBed; delete model.shownBedZ; delete model.bedTotal;
     delete model.canvasAspect; if (typeof windowResized === 'function') windowResized();
@@ -2044,7 +2105,7 @@ function surfRenderBed(g) {
   if (!T) return;
   const grid = (U.fine && U.fine.z.length === NX * NY * SURF_FINE * SURF_FINE) ? U.fine : { z: T.z, nx: NX, ny: NY };
   const drawn = !!(T.free && T.eta && T.wet && U.showSurface !== false);          // a worked-out surface is drawn, and followed as it moves
-  const sig = [grid.nx, T.level, T.levelUp, T.dz ? bedStats.time : 0, T.freeNo, drawn ? U.etaDraw : -1].join();
+  const sig = [grid.nx, T.level, T.levelUp, T.dz ? bedStats.time : 0, T.freeNo, drawn ? U.etaDraw : -1, T.sculptNo || 0].join();
   if (!U.bedCanvas) U.bedCanvas = document.createElement('canvas');
   if (sig !== U.bedSig) {
     U.bedCanvas.width = grid.nx; U.bedCanvas.height = grid.ny;
@@ -2052,15 +2113,27 @@ function surfRenderBed(g) {
     if (c && c.createImageData) {
       const im = c.createImageData(grid.nx, grid.ny), per = grid.nx / NX, rg = surfRange(grid.z);      // the range of the ground as imported
       const cellOf = (q) => Math.floor((q % grid.nx) / per) + NX * Math.floor(Math.floor(q / grid.nx) / per);
+      // the sculpting on the picture's own grid (the picture is finer than the flow cells: between their centres)
+      let sc = null;
+      if (T.sculpt && grid.z !== T.z) {
+        sc = (U.sculptFine && U.sculptFine.length === grid.z.length) ? U.sculptFine : (U.sculptFine = new Float32Array(grid.z.length));
+        for (let b = 0; b < grid.ny; b++) { const fy = Math.min(NY - 1, Math.max(0, (b + 0.5) / per - 0.5)), j = Math.min(NY - 2, Math.floor(fy)), ty = fy - j;
+          for (let a = 0; a < grid.nx; a++) { const fx = Math.min(NX - 1, Math.max(0, (a + 0.5) / per - 0.5)), i = Math.min(NX - 2, Math.floor(fx)), tx = fx - i, k = i + NX * j;
+            sc[a + grid.nx * b] = (T.sculpt[k] * (1 - tx) + T.sculpt[k + 1] * tx) * (1 - ty) + (T.sculpt[k + NX] * (1 - tx) + T.sculpt[k + NX + 1] * tx) * ty; } }
+      }
       for (let q = 0; q < grid.z.length; q++) {
-        const ci = Math.floor((q % grid.nx) / per), cj = Math.floor(Math.floor(q / grid.nx) / per), d = T.dz ? T.dz[ci + NX * cj] : 0;
-        surfColour(grid.z[q] + d, rg[0], rg[1], im.data, q * 4);
+        const ci = Math.floor((q % grid.nx) / per), cj = Math.floor(Math.floor(q / grid.nx) / per), d = (T.dz ? T.dz[ci + NX * cj] : 0);
+        surfColour(grid.z[q] + d + (sc ? sc[q] : 0), rg[0], rg[1], im.data, q * 4);
         // where the bed has moved: cut ground toward red, built ground toward pale yellow, by how far (full at half a metre)
         if (d < -0.02 || d > 0.02) { const t = Math.min(0.7, Math.abs(d) / 0.5), k4 = q * 4, to = d < 0 ? [215, 70, 60] : [255, 232, 140];
           for (let b = 0; b < 3; b++) im.data[k4 + b] += (to[b] - im.data[k4 + b]) * t; }
+        // where it was sculpted: filled ground toward green, cut ground toward violet, more faintly (full at a metre)
+        const sv = sc ? sc[q] : (T.sculpt ? T.sculpt[ci + NX * cj] : 0);
+        if (sv < -0.02 || sv > 0.02) { const t = Math.min(0.45, 0.15 + Math.abs(sv) * 0.3), k4 = q * 4, to = sv < 0 ? [150, 120, 205] : [140, 205, 150];
+          for (let b = 0; b < 3; b++) im.data[k4 + b] += (to[b] - im.data[k4 + b]) * t; }
       }
       // the water's edge, as a line: the ground as it is now against the water surface over it
-      surfShore(im.data, grid.nx, grid.ny, (q) => { const cq = cellOf(q); return grid.z[q] + (T.dz ? T.dz[cq] : 0) < terrainLevelAt(cq % NX + 1, Math.floor(cq / NX) + 1); });
+      surfShore(im.data, grid.nx, grid.ny, (q) => { const cq = cellOf(q); return grid.z[q] + (sc ? sc[q] : 0) + (T.dz ? T.dz[cq] : 0) < terrainLevelAt(cq % NX + 1, Math.floor(cq / NX) + 1); });
       c.putImageData(im, 0, 0);
     }
     U.bedSig = sig;
@@ -2122,11 +2195,13 @@ function surfSyncControls() {
   set('surf-length', len ? len.toFixed(1) : ''); set('surf-level', mm(U.level)); set('surf-level-up', U.levelUp == null ? '' : mm(U.levelUp));
   set('surf-q', U.discharge ? String(U.discharge) : ''); set('surf-n', String(U.manning)); set('surf-grain', String(U.grain)); set('surf-morfac', String(U.morfac));
   const fb = document.getElementById('surf-free'); if (fb) { fb.className = U.free ? 'tg-on' : 'tg-off'; fb.textContent = U.free ? 'water surface: worked out' : 'water surface: given'; }
+  for (const [id, m] of [['surf-sculpt-raise', 1], ['surf-sculpt-lower', 2], ['surf-sculpt-smooth', 3]]) { const b = document.getElementById(id); if (b) b.className = sculptMode === m ? 'tg-on' : 'tg-off'; }
   const eb = document.getElementById('surf-erosion'); if (eb) { eb.className = U.erosion ? 'tg-on' : 'tg-off'; eb.textContent = U.erosion ? 'erosion on' : 'erosion off'; } surfRenderOpenings();
   const ln = document.getElementById('surf-length'); if (ln) ln.disabled = !U.mesh;
 }
 function surfHud() {
   const U = surfUI;
+  surfSculptFrame();
   if (terrain && typeof bedMode !== 'undefined' && bedMode) toggleBedMode();      // M opens the bed editor: not on a terrain
   if (terrain && terrain.erosion && terrain.dz && !U.placing && U.frame % 30 === 15) updateBedBuffer();     // the bed's picture follows the bed
   // a worked-out water surface moves without the bed: its lines and the water's edge are drawn again as it does
@@ -2144,7 +2219,45 @@ function surfHud() {
   const mm = (v) => (v < 0.01 ? (v * 1000).toFixed(0) + ' mm' : (v * 100).toFixed(0) + ' cm');
   const freeLine = U.etaStep > 0 ? ` · water surface up to ${mm(U.etaTop)} above the outflow level, a line every ${mm(U.etaStep)}` : '';
   const weirLine = terrain.weirQ > 0.05 ? ` · ${terrain.weirQ.toFixed(terrain.weirQ < 10 ? 1 : 0)} m3/s over walls` : '';
-  surfNote(`cells ${terrain.cell.toFixed(2)} m · ${(100 * st.wetShare).toFixed(0)}% under water, deepest ${st.deepest.toFixed(2)} m · ${sp}${freeLine}${weirLine}${bedLine}${wireLine ? ' · ' + wireLine : ''}`);
+  const m3 = (v) => v.toFixed(v < 10 ? 1 : 0);
+  const sculptLine = terrain.sculpt && (terrain.sculptCut > 0.05 || terrain.sculptFill > 0.05) ? ` · sculpted: ${m3(terrain.sculptCut)} m3 cut, ${m3(terrain.sculptFill)} m3 filled` : '';
+  surfNote(`cells ${terrain.cell.toFixed(2)} m · ${(100 * st.wetShare).toFixed(0)}% under water, deepest ${st.deepest.toFixed(2)} m · ${sp}${freeLine}${weirLine}${sculptLine}${bedLine}${wireLine ? ' · ' + wireLine : ''}`);
+}
+// The sculpting brush on the page. While the pointer is held on the site the brush works every frame, at
+// sculptRate metres a second under its middle (shift turns raise into lower and back), so a slow hand cuts
+// deeper than a quick one. The river is told a few times a second, more seldom on a finer grid, where a
+// new matrix is dear, and once more when the pointer lets go.
+function surfSculptOn() { return !!(sculptMode && terrain && !surfUI.placing); }
+function surfSculptFrame() {
+  const U = surfUI;
+  if (!U.sculptAt) return;
+  const held = typeof mouseIsPressed !== 'undefined' && mouseIsPressed && surfSculptOn();
+  U.sculptFrames = (U.sculptFrames || 0) + 1;
+  if (held) {
+    const dt = Math.min(0.1, (typeof deltaTime === 'number' && deltaTime > 0 ? deltaTime : 16.7) / 1000);
+    let mode = sculptMode; if (U.sculptAt[2] && mode < 3) mode = 3 - mode;
+    if (terrainSculpt(U.sculptAt[0], U.sculptAt[1], fricRadius, mode, mode === 3 ? Math.min(1, 8 * sculptRate * dt) : sculptRate * dt)) U.sculptDirty = true;
+  } else U.sculptAt = null;
+  if (U.sculptDirty && (!held || U.sculptFrames % (GRID_K > 1 ? 10 : 3) === 0)) {
+    U.sculptDirty = false; terrainSculptChanged(); buildSolidMask(); updateBedBuffer();
+  }
+}
+function surfSculptPointer(phase, x, y, event) {
+  if (!(x >= 0 && x <= width && y >= 0 && y <= height)) return phase === 'drag';
+  surfUI.sculptAt = [x, y, !!(event && event.shiftKey)];
+  return true;
+}
+function surfSculptDraw() {
+  if (typeof wmX === 'undefined' || !(wmX >= 0 && wmX <= width && wmY >= 0 && wmY <= height)) return;
+  const g = drawingContext, m = fricRadius / cellW * terrain.cell;
+  g.save(); g.strokeStyle = 'rgba(255,255,255,0.8)'; g.lineWidth = 1; g.beginPath(); g.arc(wmX, wmY, fricRadius, 0, 2 * Math.PI); g.stroke();
+  if (g.fillText) { g.fillStyle = 'rgba(255,255,255,0.85)'; g.font = '10px monospace'; g.textAlign = 'center'; g.fillText(`${['', 'raise', 'lower', 'smooth'][sculptMode]} · ${(2 * m).toFixed(m < 5 ? 1 : 0)} m across`, wmX, wmY - fricRadius - 5); }
+  g.restore();
+}
+function surfSculptMode(m) {
+  sculptMode = (m === sculptMode) ? 0 : m;
+  if (sculptMode && fricMode) { fricMode = 0; riverUpdateToggles(); }
+  surfSyncControls();
 }
 // the scene keeps the terrain (heights in millimetres, null where there is no ground)
 function surfState() {
@@ -2152,13 +2265,15 @@ function surfState() {
   const U = surfUI;
   return { name: U.name, cell: terrain.cell, level: U.level, levelUp: U.levelUp, discharge: U.discharge, inflow: U.inflow, manning: U.manning, openings: U.openings,
            free: U.free, erosion: U.erosion, grain: U.grain, morfac: U.morfac, dz: terrain.dz ? Array.from(terrain.dz, v => Math.round(v * 1000)) : null,
-           nx: NX, ny: NY, z: Array.from(terrain.z, v => (v === v ? Math.round(v * 1000) : null)) };
+           sculpt: terrain.sculpt ? Array.from(terrain.sculpt, v => Math.round(v * 1000)) : null,
+           nx: NX, ny: NY, z: Array.from(terrain.z0 || terrain.z, v => (v === v ? Math.round(v * 1000) : null)) };
 }
 // The site for an OpenFOAM case (the bridge's bake): as it is saved, and under a worked-out surface that
 // surface too (millimetres, null where a cell is dry). The case is then drawn in depth under it (bridge/case_generator.js).
 function surfExportState() {
   const t = surfState(); if (!t) return null;
   const T = terrain;
+  if (T.sculpt) { t.z = Array.from(T.z, v => (v === v ? Math.round(v * 1000) : null)); delete t.sculpt; }      // a case has one ground: the sculpted one
   if (T.free && T.eta && T.wet && terrainFreeOn()) t.surface = Array.from(T.eta, (v, q) => (T.wet[q] ? Math.round(v * 1000) : null));
   return t;
 }
@@ -2175,6 +2290,7 @@ function surfRestore(t) {
   U.byHand = !!U.openings;
   U.free = !!t.free; U.erosion = !!t.erosion; U.grain = +t.grain > 0 ? +t.grain : 0.5; U.morfac = +t.morfac > 0 ? +t.morfac : 200;
   U.dzRestore = Array.isArray(t.dz) && t.dz.length === NX * NY ? Float32Array.from(t.dz, v => v / 1000) : null;
+  U.sculptRestore = Array.isArray(t.sculpt) && t.sculpt.length === NX * NY ? Float32Array.from(t.sculpt, v => v / 1000) : null;
   surfStart(Float32Array.from(t.z, v => (v == null ? NaN : v / 1000)), +t.cell);
   return true;
 }
@@ -2211,7 +2327,8 @@ registerModel({
     { id: 'river-surface', after: 'river-physics', target: '#surf-import', title: 'A site of your own', text:
       `<p><b>import surface</b> brings in a site of your own, a surface modeled in Rhino or Blender and saved as an OBJ file in meters. The file is read in your browser and is not uploaded. The whole model appears from above with a window on it. Drag the window onto the stretch you want, turn it with the round handle so the water runs in at the edge drawn bright with an arrow and out at the opposite edge, and set the <b>site length</b> in meters. The grid has the same number of cells whatever the size, so the smaller the site, the finer the detail the river can resolve.</p>
        <p><b>run on it</b> starts the river on that ground. The <b>water level</b>, in meters on the model's own heights, decides what is wet and what is dry. Set an <b>upstream level</b> higher than the water level and the water surface slopes, for a river that drops along its course. Give it a <b>discharge</b> in cubic meters per second and the line under the settings shows the speeds in meters per second. <b>roughness</b> is how much the bed holds the water back, as Manning's n. A rougher bed slows shallow water more than deep, so more of the river keeps to its channel. With <b>erosion</b> on and a discharge set, the water carries the ground itself. Fast water cuts the bed and the sand settles where the water slows, a bank falls in when the bed beside it is cut away, and the cut ground shows red and the built ground yellow. <b>grain size</b> sets how easily the bed moves and <b>bed speed-up</b> runs the bed faster than the water, since a real bed takes hours and days to change. <b>openings</b> lists where water comes in and where it leaves. Each has an edge of the site, a stretch of that edge in meters, and for an inflow its own discharge, so a tributary can join from the side. Layers in your model named inflow or outflow set these for you where they meet the window's edge, and a number at the end of an inflow's name is its discharge. Anything else in the model that stands on the ground, a pier, a groyne, a weir, comes in as an object you can move, turn and give another height, like the ones you draw here.</p>
-       <p>The water surface here is a flat or evenly sloping sheet, so it does not pile up behind things the way real water does, and the speeds are an estimate from that simpler surface. The site is saved with the scene in your browser, and <b>export case</b> writes the site at its real size.</p>` },
+       <p>The water surface here is a flat or evenly sloping sheet, so it does not pile up behind things the way real water does, and the speeds are an estimate from that simpler surface. The site is saved with the scene in your browser, and <b>export case</b> writes the site at its real size.</p>
+       <p><b>raise</b>, <b>lower</b> and <b>smooth</b> let you shape that ground by hand while the river runs. Click one and drag on the site. The ground rises or falls under the brush for as long as you hold it, and the water answers as you work. Hold shift to turn raise into lower. <b>smooth</b> eases the steps out of a bank or a bar. <b>sculpt</b> sets how fast the brush works, in meters a second at its center and less toward its edge. <b>brush r</b> in the physics section sets its size, and the ring on the site shows the brush with its width in meters. What you fill shows green and what you cut shows violet, and the line under the settings counts both in cubic meters. Your sculpting is kept apart from what the water cuts and builds. <b>reset bed</b> undoes the water's work and leaves yours, and <b>clear</b> takes your sculpting off and leaves the water's.</p>` },
     { id: 'river-fric', after: 'toggles', target: '#toggle-fric', title: 'Painting roughness', text:
       `<p><b>fric</b> lets you paint rough ground onto the site, like a reed bed, a planted bank or a stretch of riprap. Click it once for <b>fric+</b> and drag on the site to paint roughness on. Click again for <b>fric-</b> to rub it off, and once more to stop painting.</p>
        <p>Water goes around rough ground, and what does cross it slows near the bed, so sediment settles there and the ground resists scour. In the physics section, <b>zone μ</b> sets how rough the paint is and <b>brush r</b> sets the size of the brush.</p>` },
@@ -2234,13 +2351,15 @@ registerModel({
 <div class="ctrl-toggles"><button id="surf-import" title="A surface modelled in Rhino or Blender, as an OBJ file in metres">import surface (.obj)</button><input type="file" id="surf-file" accept=".obj" style="display:none"></div>
 <div id="surf-panel" style="display:none">
 <div class="ctrl-toggles" style="margin:4px 0"><button id="surf-place">place window</button><button id="surf-apply" class="tg-on">run on it</button></div>
+<div class="ctrl-toggles" style="margin:4px 0"><button id="surf-sculpt-raise" class="tg-off" title="Drag on the site to raise the ground. Hold shift to lower.">raise</button><button id="surf-sculpt-lower" class="tg-off" title="Drag on the site to lower the ground. Hold shift to raise.">lower</button><button id="surf-sculpt-smooth" class="tg-off" title="Drag on the site to smooth the ground">smooth</button><button id="surf-sculpt-clear" title="Take all the sculpting off. What the water cut and built stays.">clear</button></div>
+<div class="ctrl-row"><label title="How fast the brush raises or lowers the ground under its middle. Its size is brush r, above.">sculpt (m/s) <span class="val" id="surf-sculpt-rate-val">0.50</span></label><input type="range" id="surf-sculpt-rate" min="0.05" max="3" value="0.5" step="0.05"></div>
 <div class="ctrl-row"><label>site length (m)</label><input type="number" id="surf-length" min="8" step="1" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div class="ctrl-row"><label>water level (m)</label><input type="number" id="surf-level" step="0.05" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div class="ctrl-row"><label>upstream level (m)</label><input type="number" id="surf-level-up" step="0.05" placeholder="same" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div class="ctrl-row"><label>discharge (m³/s)</label><input type="number" id="surf-q" min="0" step="1" placeholder="none" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div class="ctrl-row"><label>roughness (Manning n)</label><input type="number" id="surf-n" min="0" max="0.2" step="0.005" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div class="ctrl-toggles" style="margin:4px 0"><button id="surf-free" class="tg-off" title="Given: the water surface is the level you set. Worked out: the water finds its own surface from that level at the outflow, sloping down the reach and backing up above a narrows. Needs a discharge.">water surface: given</button></div>
-<div class="ctrl-toggles" style="margin:4px 0"><button id="surf-erosion" class="tg-off" title="The ground is carried by the water. Needs a discharge.">erosion off</button><button id="surf-bed-reset" title="Put the ground back as it was imported">reset bed</button></div>
+<div class="ctrl-toggles" style="margin:4px 0"><button id="surf-erosion" class="tg-off" title="The ground is carried by the water. Needs a discharge.">erosion off</button><button id="surf-bed-reset" title="Undo what the water cut and built. Sculpting stays.">reset bed</button></div>
 <div class="ctrl-row"><label>grain size (mm)</label><input type="number" id="surf-grain" min="0.05" max="200" step="0.05" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div class="ctrl-row"><label>bed speed-up</label><input type="number" id="surf-morfac" min="1" max="5000" step="10" style="flex:1;min-width:0;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);border-radius:2px;color:rgba(255,200,100,0.8);font:9px 'Courier New',monospace;padding:2px 4px"></div>
 <div class="ctrl-row" style="margin-top:3px"><label>openings: in or out, edge, from, to (m), m³/s</label><button class="reset-btn" id="surf-open-add" title="add an opening">+</button></div>
@@ -2275,6 +2394,11 @@ registerModel({
         on('surf-q', 'change', () => { surfUI.discharge = Math.max(0, num('surf-q') || 0); surfRefresh(); });
         on('surf-free', 'click', function () { this.blur(); surfUI.free = !surfUI.free; surfRefresh(); surfSyncControls(); });
         on('surf-erosion', 'click', function () { this.blur(); surfUI.erosion = !surfUI.erosion; surfRefresh(); surfSyncControls(); });
+        on('surf-sculpt-raise', 'click', function () { this.blur(); surfSculptMode(1); });
+        on('surf-sculpt-lower', 'click', function () { this.blur(); surfSculptMode(2); });
+        on('surf-sculpt-smooth', 'click', function () { this.blur(); surfSculptMode(3); });
+        on('surf-sculpt-clear', 'click', function () { this.blur(); terrainSculptReset(); buildSolidMask(); updateBedBuffer(); });
+        on('surf-sculpt-rate', 'input', function () { sculptRate = parseFloat(this.value) || 0.5; const v = el('surf-sculpt-rate-val'); if (v) v.textContent = sculptRate.toFixed(2); });
         on('surf-bed-reset', 'click', function () { this.blur(); terrainBedReset(); buildSolidMask(); surfUI.bedSig = ''; updateBedBuffer(); });
         on('surf-grain', 'change', () => { const v = num('surf-grain'); surfUI.grain = v > 0 ? Math.max(0.05, Math.min(200, v)) : 0.5; surfRefresh(); surfSyncControls(); });
         on('surf-morfac', 'change', () => { const v = num('surf-morfac'); surfUI.morfac = v > 0 ? Math.max(1, Math.min(5000, v)) : 200; surfRefresh(); surfSyncControls(); });
@@ -2290,6 +2414,7 @@ registerModel({
       document.getElementById('erosion-prob').addEventListener('input', function(){erosionProb=parseFloat(this.value);document.getElementById('erosion-prob-val').textContent=erosionProb.toFixed(3);});
       document.getElementById('toggle-fric').addEventListener('click',function(){
         fricMode = (fricMode + 1) % 3;
+        if (fricMode && sculptMode) { sculptMode = 0; surfSyncControls(); }
         if (fricMode) { ensureFricGrid(); redrawFricBuffer(); }
         this.blur();
         riverUpdateToggles();
@@ -2390,6 +2515,7 @@ registerModel({
   // The friction brush takes the pointer while it is on.
   pointer(phase, x, y, event) {
     if (surfUI.placing) return surfPointer(phase, x, y);     // placing the site window on an imported surface
+    if (surfSculptOn()) return surfSculptPointer(phase, x, y, event);
     if (!fricMode) return false;
     if (phase === 'drag' && !(x >= 0 && x <= width && y >= 0 && y <= height)) return false;
     paintFriction(x, y, event && event.shiftKey ? 2 : fricMode);
@@ -2408,7 +2534,7 @@ registerModel({
     hint: 'water comes in at the blue edges and leaves at the amber',
     syncControls() { surfSyncControls(); },
   },
-  drawOverlay() { if (surfUI.placing && surfUI.ov) surfDrawPlacing(); else if (terrain) surfDrawOpenings(); },
+  drawOverlay() { if (surfUI.placing && surfUI.ov) surfDrawPlacing(); else if (terrain) { surfDrawOpenings(); if (surfSculptOn()) surfSculptDraw(); } },
   // On a terrain the 3D view and the elevation readouts show the terrain (surfStart sets this; removed with it).
 
   hud() { surfHud(); },

@@ -1105,6 +1105,77 @@ module.exports = function ({ app, S, check }) {
       check(keptFree === true || keptFree === null, "free surface: the choice is saved with the site", `saved: ${keptFree}`);
     }
 
+    // ── Sculpting (stage 3, step 3a) ──
+    {
+      const nx = app.run("NX"), ny = app.run("NY"), cell = 2.5, Q = 400;
+      const z = new Float32Array(nx * ny); for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) z[i + nx * j] = Math.abs(j - ny / 2 + 0.5) < 30 ? -2 : 1.5;
+      for (let i = 0; i < 6; i++) z[i + nx * 2] = NaN;          // a corner the model does not cover
+      const start = (free) => { globalThis.__tt = { z: Float32Array.from(z), cell, level: 0, discharge: Q, manning: 0.03, free };
+        app.run("obstacles = []; friction = 0; fricDirty = true; inflowVel = 2.5; depoGrid.fill(0); setTerrain(globalThis.__tt); buildSolidMask(); restartFlow(false)"); };
+      const steps = (n) => { for (let q = 0; q < n; q++) app.run("simTime += DT; model.step()"); };
+      const read = () => JSON.parse(app.run(`JSON.stringify((() => { const T = terrain, M = mac, k = terrainSpeedScale(), mid = Math.round(NY / 2), ci = Math.round(NX / 2);
+        const sec = (i) => { let s = 0; for (let j = 1; j <= NY; j++) s += M.uF[IX(i, j)] * M.hU[IX(i, j)]; return s * k * T.dref * T.cell; };
+        let sum = 0, same = 0, nan = 0, bad = 0, z0same = 0; const z0 = T.z0 || T.z;
+        for (let q = 0; q < T.z.length; q++) { const s = T.sculpt ? T.sculpt[q] : 0; sum += s; if (z0[q] === z0[q]) { if (Math.abs(T.z[q] - z0[q] - s) < 1e-5) same++; } else if (!(T.z[q] === T.z[q]) && s === 0) nan++; if (Math.abs(z0[q] - globalThis.__tt.z[q]) < 1e-6) z0same++; }
+        for (let c = 0; c < SIZE; c++) if (!isFinite(u[c]) || !isFinite(v[c])) bad++;
+        const q0 = (ci - 1) + NX * (mid - 1);
+        return { vol: sum * T.cell * T.cell, fill: T.sculptFill || 0, cut: T.sculptCut || 0, same, nan, z0same, n: T.z.length, bad, mid: T.z[q0], dz: T.dz ? T.dz[q0] : null, has: !!T.sculpt,
+                 solidMid: solid[IX(ci, mid)], bank: T.z[(ci - 1) + NX * 4], solidBank: solid[IX(ci, 5)], q: [0.1, 0.3, 0.7, 0.9].map(f => sec(Math.round(NX * f))), speedMid: Math.hypot(u[IX(ci, mid)], v[IX(ci, mid)]) * k }; })())`));
+      const brush = (i, j, r, mode, amt, times) => app.run(`(() => { let n = 0; for (let q = 0; q < ${times || 1}; q++) n += terrainSculpt((${i} + 0.5) * cellW, (${j} + 0.5) * cellH, ${r} * cellW, ${mode}, ${amt}); terrainSculptChanged(); buildSolidMask(); return n; })()`);
+      const qOk = (r) => r.q.every(v => Math.abs(v / Q - 1) < 0.015);
+      const ci = Math.round(nx / 2), mid = Math.round(ny / 2);
+      start(false); steps(200); const before = read();
+      // a mound raised in the channel, 1 m under the middle of the brush: the water is shallower and faster over it
+      brush(ci, mid, 8, 1, 0.1, 10); steps(200); const mound = read();
+      check(!before.has && mound.has && Math.abs(mound.mid - -1) < 0.02 && mound.same + mound.nan === mound.n && mound.nan === 6 && mound.z0same === mound.n - 6 && Math.abs(mound.vol - mound.fill) < 1e-3 && mound.fill > 100 && mound.cut === 0
+            && mound.bad === 0 && qOk(mound) && mound.speedMid > before.speedMid * 1.2,
+        "sculpting: the brush raises the ground as a layer of its own over the imported heights, and the river answers",
+        `mid-channel ground ${before.mid.toFixed(2)} to ${mound.mid.toFixed(2)} m, ${mound.fill.toFixed(0)} m3 filled, speed over it ${before.speedMid.toFixed(2)} to ${mound.speedMid.toFixed(2)} m/s, sections ${mound.q.map(v => v.toFixed(1)).join(', ')}`);
+      // raised through the water it is land; a bank lowered under the water is river
+      brush(ci, mid, 5, 1, 0.5, 6); brush(ci, 5, 4, 2, 0.5, 8); steps(200); const isl = read();
+      check(isl.mid > 0 && isl.solidMid === 1 && isl.bank < -0.05 && isl.solidBank === 0 && isl.cut > 0 && isl.bad === 0 && qOk(isl),
+        "sculpting: ground raised through the water is land, a bank cut under it is water",
+        `the mound at ${isl.mid.toFixed(2)} m is dry, the bank at ${isl.bank.toFixed(2)} m is wet; ${isl.cut.toFixed(0)} m3 cut, ${isl.fill.toFixed(0)} m3 filled; sections ${isl.q.map(v => v.toFixed(1)).join(', ')}`);
+      // smoothing takes the steepness out and leaves the ground about where it was
+      const rough = app.run(`(() => { const T = terrain, a = (i) => T.z[i + NX * ${mid + 12}]; let s = 0; for (let i = 20; i < 40; i++) s += Math.abs(a(i + 1) - a(i)); return s; })()`);
+      app.run(`(() => { for (let i = 20; i <= 40; i += 2) terrainSculpt((i + 1.5) * cellW, (${mid + 12} + 1.5) * cellH, 0.8 * cellW, 1, 0.6); terrainSculptChanged(); })()`);
+      const jag = app.run(`(() => { const T = terrain, a = (i) => T.z[i + NX * ${mid + 12}]; let s = 0; for (let i = 20; i < 40; i++) s += Math.abs(a(i + 1) - a(i)); return [s, T.sculptFill - T.sculptCut]; })()`);
+      app.run(`(() => { for (let q = 0; q < 12; q++) for (let i = 18; i <= 42; i += 3) terrainSculpt((i + 1.5) * cellW, (${mid + 12} + 1.5) * cellH, 5 * cellW, 3, 0.5); terrainSculptChanged(); })()`);
+      const smo = app.run(`(() => { const T = terrain, a = (i) => T.z[i + NX * ${mid + 12}]; let s = 0; for (let i = 20; i < 40; i++) s += Math.abs(a(i + 1) - a(i)); return [s, T.sculptFill - T.sculptCut]; })()`);
+      check(rough < 1e-6 && jag[0] > 8 && smo[0] < jag[0] * 0.15 && Math.abs(smo[1] / jag[1] - 1) < 0.1,
+        "sculpting: smoothing takes the steps out of the ground and keeps about the volume it had",
+        `step to step ${jag[0].toFixed(2)} m along a row before, ${smo[0].toFixed(2)} m after; the sculpting holds ${jag[1].toFixed(0)} m3 before and ${smo[1].toFixed(0)} m3 after`);
+      // saved with the site and put back; a case gets one ground; reset bed leaves it and clearing it leaves the bed
+      const kept = JSON.parse(app.run(`JSON.stringify((() => { const T = terrain, was = Float32Array.from(T.z), sc = Float32Array.from(T.sculpt);
+        T.dz = new Float32Array(NX * NY); T.dz[5 + NX * 40] = -0.3;
+        const st = JSON.parse(JSON.stringify(surfState())), ex = surfExportState();
+        let exOk = !('sculpt' in ex) || ex.sculpt == null, exBad = 0; for (let q = 0; q < was.length; q++) if (was[q] === was[q] && Math.abs(ex.z[q] / 1000 - was[q]) > 6e-4) exBad++;
+        terrainBedReset(); const afterBed = !!T.sculpt && T.dz === null;
+        const bb = document.getElementById('toggle-bed'), had = [model.canvasAspect, model.renderBed, model.shownBedZ, model.bedTotal, bb && bb.style ? bb.style.display : null];
+        surfRestore(st); [model.canvasAspect, model.renderBed, model.shownBedZ, model.bedTotal] = had; for (const k of ['canvasAspect', 'renderBed', 'shownBedZ', 'bedTotal']) if (model[k] === undefined) delete model[k]; if (bb && bb.style) bb.style.display = had[4]; if (typeof windowResized === 'function') windowResized(); const R = terrain; let bad = 0, z0bad = 0; for (let q = 0; q < was.length; q++) { if (was[q] === was[q] && Math.abs(R.z[q] - was[q]) > 1.1e-3) bad++; if (was[q] === was[q] && Math.abs(R.z0[q] - globalThis.__tt.z[q]) > 6e-4) z0bad++; }
+        const dzBack = R.dz ? R.dz[5 + NX * 40] : null;
+        terrainSculptReset(); let cleared = 0; for (let q = 0; q < was.length; q++) if (was[q] === was[q] && Math.abs(terrain.z[q] - globalThis.__tt.z[q]) > 6e-4) cleared++;
+        return { hasSc: Array.isArray(st.sculpt), exOk, exBad, afterBed, bad, z0bad, dzBack, cleared, dzKept: terrain.dz ? terrain.dz[5 + NX * 40] : null, sculptGone: !terrain.sculpt }; })())`));
+      check(kept.hasSc && kept.exOk && kept.exBad === 0 && kept.afterBed && kept.bad === 0 && kept.z0bad === 0 && Math.abs(kept.dzBack + 0.3) < 1e-3 && kept.cleared === 0 && kept.sculptGone && Math.abs(kept.dzKept + 0.3) < 1e-3,
+        "sculpting: it is saved with the site apart from the water's work, a case is given the sculpted ground, 'reset bed' leaves it and clearing it leaves the bed",
+        `restored ground off in ${kept.bad} cells, case ground off in ${kept.exBad}; after clearing, ${kept.cleared} cells differ from the import and the water's cut is ${kept.dzKept} m`);
+      // on another grid the sculpting comes along
+      if (app.run("typeof setFlowGrid === 'function' && FLOW_GRIDS.includes(2)")) {
+        start(false); brush(ci, mid, 8, 1, 0.1, 10); const v1 = read();
+        app.run("setFlowGrid(2)"); const v2 = JSON.parse(app.run("JSON.stringify({ fill: terrain.sculptFill, mid: terrain.z[(Math.round(NX / 2) - 1) + NX * (Math.round(NY / 2) - 1)], nx: NX })"));
+        app.run("setFlowGrid(1)"); const v3 = JSON.parse(app.run("JSON.stringify({ fill: terrain.sculptFill, nx: NX })"));
+        check(v2.nx > nx && Math.abs(v2.fill / v1.fill - 1) < 0.05 && Math.abs(v2.mid - v1.mid) < 0.1 && v3.nx === nx && Math.abs(v3.fill / v1.fill - 1) < 0.05,
+          "sculpting: it is carried to a finer grid and back", `${v1.fill.toFixed(0)} m3 filled at ${nx} cells, ${v2.fill.toFixed(0)} at ${v2.nx}, ${v3.fill.toFixed(0)} back at ${v3.nx}`);
+      }
+      // under a worked-out surface: a bar raised across half the channel backs the water up
+      start(true); steps(900); const f0 = JSON.parse(app.run("JSON.stringify({ up: terrain.eta[3 + NX * (Math.round(NY / 2) - 1)] })"));
+      app.run(`(() => { for (let j = ${mid - 30}; j <= ${mid + 5}; j += 2) for (let q = 0; q < 5; q++) terrainSculpt((${ci} + 0.5) * cellW, (j + 0.5) * cellH, 3 * cellW, 1, 0.5); terrainSculptChanged(); buildSolidMask(); })()`);
+      steps(1200); const f1 = Object.assign(read(), JSON.parse(app.run("JSON.stringify({ up: terrain.eta[3 + NX * (Math.round(NY / 2) - 1)] })")));
+      check(f1.bad === 0 && qOk(f1) && f1.up > f0.up + 0.03,
+        "sculpting: under a worked-out surface a bar raised across half the channel backs the water up", `surface at the inflow ${(f0.up * 100).toFixed(1)} cm before, ${(f1.up * 100).toFixed(1)} cm after; sections ${f1.q.map(v => v.toFixed(1)).join(', ')}`);
+      app.run("surfUI.free = false; sculptMode = 0; surfRemove(); rebuildDepthGrid(); restartFlow(false)");          // (the grid change and the restore started the site as the page does: taken off the same way)
+    }
+
     // the canvas back to the size it had (the mock's window is the canvas, one sidebar wider than the canvas it gives)
     app.run(`resizeCanvas(${W0} + SIDEBAR_W, ${H0}); windowResized()`);
     const sizeBack = app.run("[width, height]");

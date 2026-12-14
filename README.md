@@ -103,6 +103,14 @@ as a sloping one is: the depth of water is right everywhere, and ground the surf
 that spills goes to the case as a sill as far under the lid as the water stands over the wall.
 `dev/vof/weir_slice.sh` runs the weir check's wall in OpenFOAM with a real free surface (two fluids).
 
+A site can be sculpted while the river runs (stage 3, step 3a). **raise**, **lower** and **smooth** are a brush
+on the ground, as wide as `brush r` and as fast as `sculpt (m/s)` under its middle, with shift turning raise
+into lower. What the brush does is a layer of its own (`terrain.sculpt`, meters a cell) over the imported
+heights, apart from what the water cuts and builds (`terrain.dz`): **reset bed** undoes the water's work and
+keeps the sculpting, **clear** the other way round. It is saved with the scene, carried from grid to grid,
+kept when the same window is run again, and an OpenFOAM case is given the sculpted ground. Ground raised
+through the water is land and a bank cut under it is water. The note counts the cut and the fill in cubic meters.
+
 `flow_swe.js` is a second, explicit shallow-water solver for the same grid. No page loads it: it is the
 reference the page's free surface is checked against, and is itself checked against cases with known
 answers (`node dev/swe/swe_checks.js`). `dev/swe/lid_compare.js` sets a site under the lid beside the same
