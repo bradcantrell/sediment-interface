@@ -1075,10 +1075,16 @@
     lo /= 1000; hi /= 1000;
     const level = +T.level, up = T.levelUp == null ? level : +T.levelUp, sloped = Math.abs(up - level) > 1e-6;
     // what the water surface stands above the outflow's level over cell column i (0 .. nx - 1), as the river has it
-    const rise = function (i) { return (up - level) * (1 - (Math.min(nx - 1, Math.max(0, i)) + 0.5) / nx); };
+    // (or, where the river worked the surface out, T.surface: its height at every cell in millimetres, null
+    // where the cell is dry, which is then land whatever its ground)
+    const surf = Array.isArray(T.surface) && T.surface.length === nx * ny ? T.surface : null;
+    const rise = function (i, j) {
+      if (surf) { const v = surf[Math.min(nx - 1, Math.max(0, i)) + nx * Math.min(ny - 1, Math.max(0, j))]; return v == null ? NaN : v / 1000 - level; }
+      return (up - level) * (1 - (Math.min(nx - 1, Math.max(0, i)) + 0.5) / nx);
+    };
     // the lowest ground in depth space (ground less the rise of the surface over it)
     let loD = Infinity;
-    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const v = T.z[i + nx * j]; if (v != null && v / 1000 - rise(i) < loD) loD = v / 1000 - rise(i); }
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const v = T.z[i + nx * j], r = rise(i, j); if (v != null && r === r && v / 1000 - r < loD) loD = v / 1000 - r; }
     const floor = loD - 0.3, d = level - floor;
     if (!(level - loD > 0.05)) throw new Error('the water level (' + level + ' m) is under the lowest ground (' + lo.toFixed(2) + ' m)');
     // A site is hundreds of metres across and a few deep. Meshed as it is, the cells are flat plates (2 m by
@@ -1102,7 +1108,7 @@
     // the ground at a canvas point, m above the floor: bilinear between cell centres (cell (i, j), counted
     // from 1, has its centre at (i + 0.5) cells), the ring taking its neighbour's
     const cellPx = cw / (nx + 2), cellPy = ch / (ny + 2), mPerPx = MAX_BED_RELIEF / DESIGN_STRIP_PX;
-    const at = function (a, b) { const v = T.z[a + nx * b]; return v == null ? null : v / 1000 - rise(a); };   // in depth space
+    const at = function (a, b) { const v = T.z[a + nx * b], r = rise(a, b); return v == null || !(r === r) ? null : v / 1000 - r; };   // in depth space
     const ground = function (x, y) {
       const fx = Math.min(nx - 1, Math.max(0, x / cellPx - 1.5)), fy = Math.min(ny - 1, Math.max(0, y / cellPy - 1.5));
       const i = Math.min(nx - 2, Math.floor(fx)), j = Math.min(ny - 2, Math.floor(fy)), tx = fx - i, ty = fy - j;
@@ -1202,13 +1208,14 @@
         readme += '    ' + NAMES[e] + ' edge, patch ' + EDGE[e].patch + ': ' + (r.kind === 1 ? 'inflow at ' + r.speed.toFixed(3) + ' m/s' + (qTot > 0 ? ' (' + r.qUsed.toFixed(1) + ' m3/s through ' + r.area.toFixed(1) + ' m2)' : '') : r.kind === 2 ? 'outflow' : 'closed') + '\n';
       }
     }
-    if (sloped) readme += 'The water surface slopes, from ' + up.toFixed(3) + ' m at the inflow edge to ' + level.toFixed(3) + ' m at the outflow. A box has a level lid, so the case is\ndrawn in depth under that surface: every height is taken down by what the surface stands above ' + level.toFixed(3) + ' m there. The depths are the\nsite\'s own; the ground is tilted by the surface\'s slope (' + (1000 * (up - level) / (nx * T.cell)).toFixed(2) + ' mm in a metre).\n';
+    if (surf) readme += 'The water surface here was worked out by the river (it is not level: it slopes down the reach and stands higher above a narrows or a wall). A box has a level lid, so the case is\ndrawn in depth under that surface: every height is taken down by what the surface stands above the outflow\'s level at that point. The depth of water is right everywhere, and ground the worked-out surface leaves dry is land.\n';
+    else if (sloped) readme += 'The water surface slopes, from ' + up.toFixed(3) + ' m at the inflow edge to ' + level.toFixed(3) + ' m at the outflow. A box has a level lid, so the case is\ndrawn in depth under that surface: every height is taken down by what the surface stands above ' + level.toFixed(3) + ' m there. The depths are the\nsite\'s own; the ground is tilted by the surface\'s slope (' + (1000 * (up - level) / (nx * T.cell)).toFixed(2) + ' mm in a metre).\n';
     if (closers.length) readme += 'Where only part of an edge is open, the rest of it is closed by wall slabs (the last ' + closers.length + ' obstacle STL file(s))' + (part ? ': the west edge is open from ' + seg.map(function (v) { return v.toFixed(0); }).join(' to ') + ' m along it' : '') + '.\n';
     const roles = {}; let plain = true;
     for (const e of ['W', 'E', 'N', 'S']) { const r = edges[e]; roles[EDGE[e].patch] = { kind: r.kind, vec: [EDGE[e].vec[0] * r.speed, EDGE[e].vec[1] * r.speed] }; }
     if (roles.inlet.kind !== 1 || roles.outlet.kind !== 2 || roles.top.kind !== 0 || roles.bottom.kind !== 0) plain = false;
     return { dom: dom, bed: bed, loc: loc, uIn: uIn, readme: readme, closers: closers, roles: plain ? null : roles,
-             meta: { level: level, floor: floor, depth: d, zx: zx, thin: thin, uIn: uIn, discharge: q, inflowArea: area, inflowWidth: width, sloped: sloped, partInflow: part, closers: closers.length, cell: T.cell,
+             meta: { level: level, floor: floor, depth: d, zx: zx, thin: thin, uIn: uIn, discharge: q, inflowArea: area, inflowWidth: width, sloped: sloped, workedOut: !!surf, partInflow: part, closers: closers.length, cell: T.cell,
                      edges: { W: edges.W.kind, E: edges.E.kind, N: edges.N.kind, S: edges.S.kind }, speeds: { W: edges.W.speed || 0, E: edges.E.speed || 0, N: edges.N.speed || 0, S: edges.S.speed || 0 } } };
   }
 

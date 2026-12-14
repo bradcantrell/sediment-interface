@@ -98,6 +98,11 @@ the water below drowns it), on the CPU and on the card. A wall askew to the grid
 length. The site's note says how much goes over walls. An object with its top under the level you set is
 raised ground at that height. Under the given surface walls are solid, as before.
 
+An OpenFOAM case of a site with a worked-out surface (the bridge's bake) is drawn in depth under that surface,
+as a sloping one is: the depth of water is right everywhere, and ground the surface leaves dry is land. A wall
+that spills goes to the case as a sill as far under the lid as the water stands over the wall.
+`dev/vof/weir_slice.sh` runs the weir check's wall in OpenFOAM with a real free surface (two fluids).
+
 `flow_swe.js` is a second, explicit shallow-water solver for the same grid. No page loads it: it is the
 reference the page's free surface is checked against, and is itself checked against cases with known
 answers (`node dev/swe/swe_checks.js`). `dev/swe/lid_compare.js` sets a site under the lid beside the same

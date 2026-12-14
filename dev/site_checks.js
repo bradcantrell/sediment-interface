@@ -178,6 +178,21 @@ module.exports = function ({ app, S, check, ROOT }) {
         "a sloping water surface is carried as depth: the case's bed lies as far under its lid as the site's bed under its water",
         `bed falling 0.4 m under a surface falling 0.4 m: ${sl.meta.domainD.toFixed(3)} m deep box, channel bed ${lowest(slChan).toFixed(3)} to ${highest(slChan).toFixed(3)} m above the floor, inlet ${sl.meta.terrain.uIn.toFixed(3)} m/s`);
 
+      // a surface the river worked out (terrain.surface, a height at every cell): the upper half of the reach stands
+      // 0.5 m higher, over a bed 0.5 m higher there, and three rows of the channel's edge are dry. The case is drawn
+      // in depth under that surface: the bed 3 m under the lid all along, the dry rows land.
+      {
+        const tz = grid((i) => (i < nx / 2 ? -2.5 : -3)), sf = [];
+        for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) sf.push(!inChan(j) || (inChan(j) && !inChan(j - 3)) ? null : (i < nx / 2 ? 500 : 0));
+        const wo = make(tz, { surface: sf }), wz = wo.meta.terrain.zx, wv = verts(wo, "constant/triSurface/bed.stl");
+        const mid = wv.filter(q => Math.abs(q[1] - 112.5) < 20 && q[0] > 10 && q[0] < 395 && Math.abs(q[0] - 202.5) > 6).map(q => q[2] / wz);
+        const dryRows = wv.filter(q => Math.abs(q[1] - 161.25) < 2 && q[0] > 10 && q[0] < 395).map(q => q[2] / wz);
+        check(wo.meta.terrain.workedOut && !wo.meta.terrain.sloped && near(wo.meta.domainD, 3.3, 1e-3) && near(lowest(mid), 0.3, 2e-3) && near(highest(mid), 0.3, 2e-3)
+              && dryRows.length > 50 && lowest(dryRows) > 3.3 && /worked out by the river/.test(file(wo, "README.md")),
+          "a water surface the river worked out is carried as depth too, and what it leaves dry is land",
+          `a reach standing 0.5 m higher over a bed 0.5 m higher: ${wo.meta.domainD.toFixed(3)} m deep box, channel bed ${lowest(mid).toFixed(3)} to ${highest(mid).toFixed(3)} m above the floor; the dry rows ${lowest(dryRows).toFixed(2)} m, above the lid`);
+      }
+
       // the river let in between 60 m and 160 m along the inflow edge: 39 of the channel's 40 rows, the rest of
       // the edge closed by two wall slabs across the inlet plane, the discharge through the open part
       const pt = make(grid(() => -3), { inflow: [60, 160] }), pm = pt.meta.terrain;

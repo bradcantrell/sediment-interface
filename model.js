@@ -2154,6 +2154,14 @@ function surfState() {
            free: U.free, erosion: U.erosion, grain: U.grain, morfac: U.morfac, dz: terrain.dz ? Array.from(terrain.dz, v => Math.round(v * 1000)) : null,
            nx: NX, ny: NY, z: Array.from(terrain.z, v => (v === v ? Math.round(v * 1000) : null)) };
 }
+// The site for an OpenFOAM case (the bridge's bake): as it is saved, and under a worked-out surface that
+// surface too (millimetres, null where a cell is dry). The case is then drawn in depth under it (bridge/case_generator.js).
+function surfExportState() {
+  const t = surfState(); if (!t) return null;
+  const T = terrain;
+  if (T.free && T.eta && T.wet && terrainFreeOn()) t.surface = Array.from(T.eta, (v, q) => (T.wet[q] ? Math.round(v * 1000) : null));
+  return t;
+}
 function surfRestore(t) {
   // a site saved on another grid brings its grid with it
   if (t && t.nx !== NX && typeof setFlowGrid === 'function') { const k = (t.nx + 2) / 162; if (FLOW_GRIDS.includes(k) && t.ny === 92 * k - 2) { riverGridQuiet = true; setFlowGrid(k); riverGridQuiet = false; } }
@@ -2417,5 +2425,16 @@ registerModel({
   flowGridChanged: riverGridChanged,
 
   // What only the model knows about the scene.
-  scene(st) { st.inflow = inflowVel; },
+  scene(st) {
+    st.inflow = inflowVel;
+    // A wall the water spills over (a weir under a worked-out surface) goes to a case as a sill as far under
+    // the case's lid as the water stands over the wall: a case has a lid, and no weir.
+    const T = terrain;
+    if (T && T.weirs && T.weirs.length && T.eta && st.obstacles && st.obstacles.length === obstacles.length) {
+      const owner = new Int32Array(SIZE).fill(-1); obstacles.forEach((ob, k) => { if (isObstacleActive(ob)) obstacleCells(ob, (c) => { owner[c] = k; }); });
+      const heads = {};
+      for (const L of T.weirs) { if (!(L.H > 0.02) || L.q === 0) continue; const k = owner[L.cells[L.cells.length >> 1]]; if (k >= 0) (heads[k] = heads[k] || []).push(L.H); }
+      for (const k in heads) { const h = heads[k].sort((a, b) => a - b); st.obstacles[k].top = -Math.round(h[h.length >> 1] * 1000) / 1000; }
+    }
+  },
 });
