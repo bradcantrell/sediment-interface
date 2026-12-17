@@ -319,6 +319,10 @@
       <label style="font-size:9px;color:rgba(255,255,255,0.4);">recent <input type="color" id="depo-recent" value="#ffcc55"></label>
       <label style="font-size:9px;color:rgba(255,255,255,0.4);">oldest <input type="color" id="depo-oldest" value="#6b4f3a"></label>
     </div>
+    <div class="ctrl-row2" id="height-colors" title="The colours of the ground by its height, in the 3D view and in relief">
+      <label style="font-size:9px;color:rgba(255,255,255,0.4);">lowest <input type="color" id="height-low" value="#1f4e8c"></label>
+      <label style="font-size:9px;color:rgba(255,255,255,0.4);">highest <input type="color" id="height-high" value="#ffd84a"></label>
+    </div>
     <div class="ctrl-row"><label>color thresh <span class="val" id="color-thresh-val">0.5</span></label><input type="range" id="color-thresh" min="0.1" max="1.5" value="0.5" step="0.05"></div>
     <div class="ctrl-row"><label>flow scale <span class="val" id="flow-scale-val">25</span></label><input type="range" id="flow-scale" min="5" max="60" value="25" step="1"></div>
     <div class="ctrl-row"><label>flow dens <span class="val" id="flow-dens-val">8</span></label><input type="range" id="flow-dens" min="3" max="20" value="8" step="1"></div>
@@ -435,10 +439,22 @@ function setFlowGrid(k) {
   k = FLOW_GRIDS.includes(+k) ? +k : 1;
   if (k === GRID_K) return false;
   if (k !== 1 && !(model && model.flowGridChanged)) return false;      // the model was written for the first grid
-  const from = GRID_K;
+  const from = GRID_K, ou = u, ov = v, onx = NX, ony = NY;
   GRID_K = k; NX = 162 * k - 2; NY = 92 * k - 2; SIZE = (NX + 2) * (NY + 2);
   cellW = width / (NX + 2); cellH = height / (NY + 2);
   u = new Float32Array(SIZE); v = new Float32Array(SIZE); solid = new Uint8Array(SIZE);
+  // The flow goes with it: each new cell takes the speed that was at its place on the old grid (between the
+  // four old cells around it), so the water does not start again from rest. The model's next step makes it
+  // its own (the river takes its faces from what it finds here and solves from there).
+  if (ou && ov && ou.length === (onx + 2) * (ony + 2)) {
+    const OW = onx + 2, at = (a, x, y) => {
+      const i0 = Math.max(1, Math.min(onx, Math.floor(x))), j0 = Math.max(1, Math.min(ony, Math.floor(y)));
+      const i1 = Math.min(onx, i0 + 1), j1 = Math.min(ony, j0 + 1), fx = Math.max(0, Math.min(1, x - i0)), fy = Math.max(0, Math.min(1, y - j0));
+      return (a[i0 + OW * j0] * (1 - fx) + a[i1 + OW * j0] * fx) * (1 - fy) + (a[i0 + OW * j1] * (1 - fx) + a[i1 + OW * j1] * fx) * fy;
+    };
+    for (let j = 1; j <= NY; j++) { const y = (j - 0.5) * ony / NY + 0.5;
+      for (let i = 1; i <= NX; i++) { const x = (i - 0.5) * onx / NX + 0.5, c = i + (NX + 2) * j; u[c] = at(ou, x, y); v[c] = at(ov, x, y); } }
+  }
   if (model && model.flowGridChanged) model.flowGridChanged(k, from);
   solidMaskDirty = true; buildSolidMask();
   return true;
@@ -628,6 +644,22 @@ let colorThresh = 0.5;
 let particleCount = 3000;
 let depoSize = 6;
 let depoRecentColor = '#ffcc55';
+// The colours of the ground by its height, lowest to highest: the 3D view and relief. Both are set in the
+// render controls. (The 3D view was a thin wireframe in one faint blue and read as grey. 2026-12-17.)
+const HEIGHT_COLORS = { low: '#1f4e8c', high: '#ffd84a' };
+let heightLowColor = HEIGHT_COLORS.low, heightHighColor = HEIGHT_COLORS.high;
+function heightRGB(t) {
+  const a = heightLowColor, b = heightHighColor, h = (c, k) => parseInt(c.slice(k, k + 2), 16);
+  t = Math.max(0, Math.min(1, t));
+  return [Math.round(h(a, 1) + (h(b, 1) - h(a, 1)) * t), Math.round(h(a, 3) + (h(b, 3) - h(a, 3)) * t), Math.round(h(a, 5) + (h(b, 5) - h(a, 5)) * t)];
+}
+function setHeightColors(low, high) {
+  const ok = (c) => typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c);
+  if (ok(low)) heightLowColor = low; if (ok(high)) heightHighColor = high;
+  if (typeof document !== 'undefined') { const l = document.getElementById('height-low'), h = document.getElementById('height-high'); if (l) l.value = heightLowColor; if (h) h.value = heightHighColor; }
+  if (typeof updateBedBuffer === 'function' && typeof bedSurface !== 'undefined' && bedSurface) updateBedBuffer();
+  if (typeof updateBedThumb === 'function') updateBedThumb();
+}
 let depoOldestColor = '#6b4f3a';
 
 let cellW, cellH;
@@ -1518,9 +1550,9 @@ function drawParticles() {
       let z = bedZ(px, py);
       if (z <= 0.0001) continue;
       let t = Math.min(1, z / maxZ);
-      // cool (deep) -> warm (high)
-      let r = 40 + 215 * t, g = 90 + 130 * t, b = 150 - 110 * t;
-      bedSurface.fill(r, g, b, 45 + t * 165);
+      // lowest colour -> highest colour (the render controls)
+      let c = heightRGB(t);
+      bedSurface.fill(c[0], c[1], c[2], 70 + t * 150);
       bedSurface.rect(px, py, step, step);
     }
   }
@@ -1660,7 +1692,11 @@ function updateBedThumb() {
   // more detail: a finer mesh, and the heights measured from the lowest, scaled so the relief fills the
   // height a full drawn bed would.
   const own = !!(model && model.shownBedZ);
-  const NXM = own ? 64 : 26, NYM = own ? 36 : 18;
+  const NXM = own ? 64 : 52, NYM = own ? 36 : 30;
+  // Settled sand stands in heaps narrower than the mesh, and a mesh that read the ground only at its corners
+  // stepped over most of them: the 3D view stayed flat while the sand built up. Each corner takes the highest
+  // ground near it (a third of a mesh cell each way).
+  const near = own ? 0 : 1, sx = width / NXM / 3, sy = height / NYM / 3;
   let grid = [], zMin = Infinity, zMax = -Infinity, samples = [];
   for (let j = 0; j <= NYM; j++) {
     for (let i2 = 0; i2 <= NXM; i2++) {
@@ -1669,6 +1705,8 @@ function updateBedThumb() {
       let px = Math.min(width - 2, Math.max(2, i2 / NXM * width));
       let py = Math.min(height - 2, Math.max(2, j / NYM * height));
       let z = shownBedZ(px, py);
+      for (let b = -near; b <= near; b++) for (let a = -near; a <= near; a++) { if (!a && !b) continue;
+        const zz = shownBedZ(Math.min(width - 2, Math.max(2, px + a * sx)), Math.min(height - 2, Math.max(2, py + b * sy))); if (zz > z) z = zz; }
       if (z < zMin) zMin = z;
       if (z > zMax) zMax = z;
       samples.push(px, py, z);
@@ -1712,24 +1750,22 @@ function updateBedThumb() {
   }
   cells.sort(function (p1, p2) { return p1.depth - p2.depth; });
 
-  // Hidden-line wireframe. Each quad is filled with the background colour before its edges are
-  // stroked, and quads are drawn back to front, so anything behind a nearer quad is painted over
-  // and only visible edges survive. Cheap, and it reads as a wireframe terrain rather than a
-  // solid surface -- no polygon shading.
+  // A surface coloured by height, lowest colour to highest (the render controls). Each quad is filled with the
+  // colour of its height and drawn back to front, so a nearer quad paints over what is behind it. The mesh
+  // lines stay, dark and thin, so the shape still reads where the colour is even. (It was a wireframe in one
+  // faint blue on a dark fill, which read as grey whatever the ground did.)
+  const flat = !(zMax - zMin > 1e-6);
   for (let cell of cells) {
-    let t = Math.min(1, Math.max(0, (cell.z - zMin) / span));
-    let rr = Math.round(90 + 165 * t), gg = Math.round(150 + 90 * t), bb = Math.round(210 - 120 * t);
+    let t = flat ? 0 : Math.min(1, Math.max(0, (cell.z - zMin) / span));
+    let col = heightRGB(t);
     let A = toScreen(cell.a.p), B = toScreen(cell.b.p), C = toScreen(cell.c.p), D = toScreen(cell.d.p);
     ctx.beginPath();
     ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.lineTo(C.x, C.y); ctx.lineTo(D.x, D.y);
     ctx.closePath();
-    ctx.fillStyle = 'rgba(10,12,22,1)';       // occludes whatever is behind this quad
+    ctx.fillStyle = 'rgb(' + col[0] + ',' + col[1] + ',' + col[2] + ')';
     ctx.fill();
-    // stroke only the two "near" edges so shared edges are not drawn twice
-    ctx.beginPath();
-    ctx.moveTo(A.x, A.y); ctx.lineTo(B.x, B.y); ctx.lineTo(C.x, C.y);
-    ctx.strokeStyle = 'rgba(' + rr + ',' + gg + ',' + bb + ',' + (0.35 + 0.6 * t).toFixed(3) + ')';
-    ctx.lineWidth = 0.7;
+    ctx.strokeStyle = 'rgba(10,12,22,0.45)';
+    ctx.lineWidth = 0.5;
     ctx.stroke();
   }
 
@@ -1766,7 +1802,12 @@ function updateBedThumb() {
   ctx.fillStyle = 'rgba(255,235,170,0.85)';
   ctx.font = '10px Courier New';
   ctx.textAlign = 'left';
-  ctx.fillText('z ' + zLabel(zMin) + ' to ' + zLabel(zMax), 6, TH - 6);
+  // the range, with the colours between: lowest, a bar from the lowest colour to the highest, highest
+  { const lo = 'z ' + zLabel(zMin), hi = zLabel(zMax), x0 = 6 + ctx.measureText(lo).width + 6, bw = 46;
+    ctx.fillText(lo, 6, TH - 6);
+    const gr = ctx.createLinearGradient(x0, 0, x0 + bw, 0); gr.addColorStop(0, heightLowColor); gr.addColorStop(1, heightHighColor);
+    ctx.fillStyle = gr; ctx.fillRect(x0, TH - 14, bw, 8);
+    ctx.fillStyle = 'rgba(255,235,170,0.85)'; ctx.fillText(hi, x0 + bw + 6, TH - 6); }
   ctx.textAlign = 'right';
   ctx.fillStyle = 'rgba(255,255,255,0.35)';
   ctx.fillText(thumbBig ? '3d to shrink' : 'drag to rotate', TW - 6, TH - 6);
@@ -1925,6 +1966,8 @@ function setup() {
   });
   document.getElementById('depo-recent').addEventListener('input', function(){ depoRecentColor=this.value; redrawDepoBuffer(); });
   document.getElementById('depo-oldest').addEventListener('input', function(){ depoOldestColor=this.value; redrawDepoBuffer(); });
+  document.getElementById('height-low').addEventListener('input', function(){ setHeightColors(this.value, null); });
+  document.getElementById('height-high').addEventListener('input', function(){ setHeightColors(null, this.value); });
 
   // Toggles
   refreshToggles = function () { updateToggles(); };
@@ -1976,7 +2019,7 @@ function setup() {
     depoSize=6;depoRecentColor='#ffcc55';depoOldestColor='#6b4f3a';
     document.getElementById('depo-size').value=6;document.getElementById('depo-size-val').textContent='6';
     document.getElementById('depo-recent').value='#ffcc55';document.getElementById('depo-oldest').value='#6b4f3a';
-    redrawDepoBuffer();
+    redrawDepoBuffer(); setHeightColors(HEIGHT_COLORS.low, HEIGHT_COLORS.high);
     document.getElementById('trail-fade').value=7;document.getElementById('trail-fade-val').textContent='7';
     document.getElementById('particle-size').value=2;document.getElementById('particle-size-val').textContent='2';
     document.getElementById('slow-color').value=RENDER_DEFAULTS.slowColor;document.getElementById('fast-color').value=RENDER_DEFAULTS.fastColor;
@@ -2628,8 +2671,12 @@ function touchEnded(event) {
   return onCanvas(event) ? false : true;
 }
 
-function keyPressed() {
+function keyPressed(e) {
   if (guide.open) return;      // while the guide is open its keys come first and nothing else moves
+  // A key pressed with Cmd or Ctrl is the browser's or the desktop shell's (reload, save, quit): no hotkey here,
+  // and the key is not kept from them. (Cmd-S saved a picture and Cmd-R restarted the run, and in the desktop
+  // shell on a Mac no menu shortcut worked at all, Cmd-Q among them. 2026-12-17.)
+  if (e && (e.metaKey || e.ctrlKey)) return true;
   // A key aimed at a slider, a field, a menu or a button is theirs: no canvas hotkey, and the
   // browser keeps Tab, Enter and the arrows. (Returning false here blocked them all, and the
   // hotkeys fired from focused controls. 2026-11-17 stress test.)
@@ -3137,17 +3184,17 @@ const GUIDE_STEPS = [
     `<p><b>sim-time</b> is how long the model has been running. <b>mobile</b> is the number of grains moving right now and <b>deposited</b> is how many have settled. <b>obstacles</b> counts the objects you have placed.</p>
      <p><b>shape</b> is the kind of object your next click will place and <b>φ</b> is its rotation. When the run is stopped you will see PAUSED here.</p>` },
   { id: 'thumb', target: ['#bed-thumb', '#z-scale'], title: 'The ground in 3D', text:
-    `<p>This is the ground in three dimensions, the shape you drew plus everything that has settled on it since. Drag it to turn it around. The numbers under it are its lowest and highest points.</p>
+    `<p>This is the ground in three dimensions, the shape you drew plus everything that has settled on it since. Drag it to turn it around. It is colored by height. Under it, the lowest and highest heights sit at each end of the color scale.</p>
      <p><b>z-scale</b> stretches the heights so small changes are easier to see. It changes the picture, not the model.</p>` },
   { id: 'render', target: guideSection('reset-render', 'particle-count'), title: 'Render', text:
     `<p>These change how the run looks, not what it does. Use them to make the picture read clearly, for yourself or for a review.</p>
      <p><b>trail fade</b> is how long each grain leaves a streak behind it and <b>size</b> is how big a grain is drawn. <b>slow</b> and <b>fast</b> are the colors a grain moves between as it speeds up, and <b>color thresh</b> is the speed where it reaches the fast color.</p>
-     <p><b>depo size</b>, <b>recent</b> and <b>oldest</b> draw the deposits, so you can read the order the sediment arrived in. <b>flow scale</b>, <b>flow dens</b> and <b>flow opacity</b> draw the flow lines. <b>particles</b> is the number of grains in play. More grains fill the picture in but run slower.</p>` },
+     <p><b>depo size</b>, <b>recent</b> and <b>oldest</b> draw the deposits, so you can read the order the sediment arrived in. <b>lowest</b> and <b>highest</b> are the colors of the ground by its height, in the 3D view and in relief. <b>flow scale</b>, <b>flow dens</b> and <b>flow opacity</b> draw the flow lines. <b>particles</b> is the number of grains in play. More grains fill the picture in but run slower.</p>` },
   { id: 'toggles', target: '#sidebar .ctrl-toggles', title: 'Toggles', text:
     `<p><b>grid</b> shows the grid the water is worked out on. <b>flow</b> draws lines that show which way the water is going and how fast. <b>pause</b> stops and starts the run, the same as the space bar.</p>
      <p><b>elev</b> labels the ground with its height. Each click shows something different. First heights on a coarse grid, then on a fine one, then the fifteen highest points, then the fifteen lowest, then nothing. <b>3d</b> makes the 3D view bigger.</p>
      <p><b>streak</b> draws each grain as a short line along the path it just traveled, so you can follow where the sediment is going. Turn it off to see each grain as a dot.</p>
-     <p><b>relief</b>, where a site has it, colours the ground you have drawn by its height, cool where it is low and warm where it is high. It starts off, so the water and the sediment are easier to see. The ground shapes the flow either way.</p>
+     <p><b>relief</b>, where a site has it, colors the ground you have drawn by its height, from the lowest color to the highest. It starts off, so the water and the sediment are easier to see. The ground shapes the flow either way.</p>
      <p><b>bed</b> opens the ground editor, which comes next.</p>` },
   { id: 'bed', target: '#toggle-bed', title: 'Shaping the ground', text:
     `<p>The ground under the water is called the bed. <b>bed</b> pauses the run and opens an editor along the bottom of the site. It is a long section, the height of the ground from one end of the site to the other.</p>
@@ -3404,6 +3451,7 @@ function captureScene() {
     obstacles: obstacles.map(o => Object.assign({}, o, o.clips ? { clips: o.clips.map(c => Object.assign({}, c, { dur: c.dur === Infinity ? 'inf' : c.dur })) } : {})),
     bedPoints, bedXSections, controls,
     view: { showFlow, showGrid, showStreaks, showRelief, elevMode, timelineEnabled, timelinePingPong, thumbAngleX, thumbAngleY,
+            heightLowColor, heightHighColor,
             model: model.viewState ? model.viewState() : undefined },
   };
 }
@@ -3496,6 +3544,7 @@ function applySavedScene(s) {
   if (Number.isInteger(vw.elevMode) && vw.elevMode >= 0 && vw.elevMode < 5) { elevMode = vw.elevMode; showElev = elevMode > 0; }
   if (typeof vw.timelineEnabled === 'boolean') timelineEnabled = vw.timelineEnabled;
   if (typeof vw.timelinePingPong === 'boolean') timelinePingPong = vw.timelinePingPong;
+  setHeightColors(vw.heightLowColor || HEIGHT_COLORS.low, vw.heightHighColor || HEIGHT_COLORS.high);
   if (isFinite(vw.thumbAngleX)) thumbAngleX = vw.thumbAngleX;
   if (isFinite(vw.thumbAngleY)) thumbAngleY = Math.max(5, Math.min(85, vw.thumbAngleY));
   if (vw.model && typeof vw.model === 'object' && model.applyViewState) model.applyViewState(vw.model);

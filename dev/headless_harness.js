@@ -688,6 +688,26 @@ try {
   }
 
   {
+    // a key pressed with Cmd or Ctrl is the browser's or the desktop shell's: no hotkey, and the key is left to them
+    const flow0 = app.run("showFlow");
+    globalThis.key = "f";
+    const r1 = app.keyPressed({ metaKey: true }), r2 = app.keyPressed({ ctrlKey: true }), mid = app.run("showFlow");
+    const r3 = app.keyPressed({}), after = app.run("showFlow");
+    check(r1 === true && r2 === true && mid === flow0 && r3 === false && after !== flow0, "a key with Cmd or Ctrl is left to the browser", `Cmd-F and Ctrl-F: no hotkey, not kept; F alone: hotkey`);
+    app.keyPressed({});
+  }
+
+  {
+    // the colours of the ground by height: set, saved in the scene, and back to the defaults when a scene has none
+    app.run("setHeightColors('#112233', '#ddeeff')");
+    const sv = app.run("captureScene().view"), mid = app.run("heightRGB(0.5).join()"), lo = app.run("heightRGB(0).join()"), hi = app.run("heightRGB(2).join()");
+    app.run("setHeightColors('nonsense', null)"); const kept = app.run("heightLowColor");
+    app.run("setHeightColors(HEIGHT_COLORS.low, HEIGHT_COLORS.high)");
+    check(sv.heightLowColor === '#112233' && sv.heightHighColor === '#ddeeff' && lo === '17,34,51' && hi === '221,238,255' && mid === '119,136,153' && kept === '#112233' && app.run("heightLowColor") === app.run("HEIGHT_COLORS.low"),
+      "the height colours are set, saved with the scene and reset", `low ${lo}, middle ${mid}, high ${hi}`);
+  }
+
+  {
     const T = app.run("timelineDuration"), pp = app.run("timelinePingPong");
     app.run("timelinePingPong = false");
     const lt = withHook(m, "clock", () => T * 2.25, () => app.run("timelineLoopTime()"));

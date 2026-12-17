@@ -2144,10 +2144,9 @@ function riverGridChanged(k, from) {
     U.hardRestore = surfHardStart(hardKept);
     terrain = null;                       // the old grid's site is not read again
     U.dzRestore = dz; surfStart(z, cell);
-  } else if (!T) { restartFlow(false); }
+  }      // (with no site the flow is kept: setFlowGrid has carried it to the new grid, and the grains and the sand stay)
   if (typeof document !== 'undefined') { const el = document.getElementById('grid-k'); if (el) el.value = gridAuto ? 'auto' : String(k); riverGridLabel(); }
   gridFrames = 0;
-  if (typeof initParticles === 'function' && !T) initParticles(false);
 }
 function surfStart(z, cell) {
   const U = surfUI;

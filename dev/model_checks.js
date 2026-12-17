@@ -1018,6 +1018,18 @@ module.exports = function ({ app, S, check }) {
         "grid: twice the cells each way carries the same river: the same speeds, the same discharge, the grains at the same pace on the screen",
         `${g1.nx} by ${g1.ny}: mean speed ${g1.mean.toFixed(3)}, discharge ${g1.q.toFixed(1)}, ${g1.px.toFixed(2)} px a unit of time mid-channel; ${g2.nx} by ${g2.ny}: ${g2.mean.toFixed(3)}, ${g2.q.toFixed(1)}, ${g2.px.toFixed(2)}`);
 
+      // the change itself keeps the river: the flow is there in the first frame on the new grid, and the grains and the
+      // settled sand stay (it started again from rest, with new grains, which a person saw as an abrupt restart)
+      app.run("setFlowGrid(1)"); run(300); const k1 = read();
+      const kept0 = JSON.parse(app.run("JSON.stringify({ grains: particles.length, first: [particles[0].x, particles[0].y], sand: (() => { addDeposit(width / 2, height / 2, 20); let s = 0; for (const z of depoGrid) s += z; return s; })() })"));
+      app.run("setFlowGrid(2)"); const k2 = read();
+      const kept1 = JSON.parse(app.run("JSON.stringify({ grains: particles.length, first: [particles[0].x, particles[0].y], sand: (() => { let s = 0; for (const z of depoGrid) s += z; return s; })() })"));
+      run(60); const k3 = read(); app.run("depoGrid.fill(0)");
+      check(k2.k === 2 && k2.bad === 0 && Math.abs(k2.mean / k1.mean - 1) < 0.02 && k3.bad === 0 && Math.abs(k3.mean / k1.mean - 1) < 0.03 && Math.abs(k3.q / k1.q - 1) < 0.03
+            && kept1.grains === kept0.grains && kept1.first[0] === kept0.first[0] && kept1.first[1] === kept0.first[1] && kept0.sand > 0 && kept1.sand === kept0.sand,
+        "grid: a change of grid keeps the flow, the grains and the settled sand",
+        `mean speed ${k1.mean.toFixed(3)} before, ${k2.mean.toFixed(3)} in the first frame after, ${k3.mean.toFixed(3)} sixty frames on; ${kept1.grains} grains and the sand as they were`);
+
       // a site goes with the grid: a channel 3 m deep between banks, 100 m3/s
       app.run("setFlowGrid(1)");
       globalThis.__gz = new Float32Array(160 * 90); for (let j = 0; j < 90; j++) for (let i = 0; i < 160; i++) globalThis.__gz[i + 160 * j] = (j < 20 || j >= 70) ? 2 : -3;
