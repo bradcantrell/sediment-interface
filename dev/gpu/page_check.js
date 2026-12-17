@@ -65,6 +65,16 @@ const check = (ok, name, detail) => { console.log((ok ? '  PASS  ' : '  FAIL  ')
   // back to the first grid: the CPU's again
   await p.evaluate(() => { surfRemove(); setFlowGrid(1); }); await run(4000); const one = await stats();
   check(!one.card && one.k === 1 && one.bad === 0, 'on the first grid the step is the CPU\'s', `grid ${one.k}, on the ${one.card ? 'card' : 'CPU'}`);
+  // the automatic grid goes finer from inside the card's own step: the river must keep running on the new grid
+  // (2026-12-17: the step went on with the old grid, counted a step out that was never sent, and the river stood still)
+  await p.evaluate(() => { window.__ms = [GRID_FINER_MS, GRID_SLOW_MS]; setFlowGrid(2); riverGridAuto(true); GRID_FINER_MS = 1e6; GRID_SLOW_MS = 1e9; paused = false; });
+  await p.waitForFunction(() => riverGpu.wasGpu && gridFrames > 5, null, { timeout: 600000 }).catch(() => {});
+  await p.evaluate(() => { gridFrames = Math.max(gridFrames, 175); });          // (not the three seconds of settling: the software card is slow)
+  const went = await p.waitForFunction(() => GRID_K === 4, null, { timeout: 600000 }).then(() => true, () => false);
+  const a0 = await p.evaluate(() => { gridFrames = 0; GRID_FINER_MS = window.__ms[0]; return riverGpu.steps; });
+  const ran = went && await p.waitForFunction((a0) => riverGpu.steps >= a0 + 3, a0, { timeout: 600000 }).then(() => true, () => false);
+  const fin = await stats(); await p.evaluate(() => { paused = true; riverGridAuto(false); GRID_SLOW_MS = window.__ms[1]; setFlowGrid(1); });
+  check(went && ran && fin.card && fin.k === 4 && fin.bad === 0, 'the automatic grid goes finer while the card works, and the river runs on', `grid ${fin.k}, ${fin.steps - a0} steps on the new grid, on the ${fin.card ? 'card' : 'CPU'}`);
   check(errs.length === 0, 'the page raises no error and the card does not fail', errs[0] ? errs[0].slice(0, 300) : '');
   await b.close(); srv.close();
   console.log(fails ? `\nGPU PAGE FAIL — ${fails} check(s)` : '\nGPU PAGE PASS');

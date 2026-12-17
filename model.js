@@ -1837,8 +1837,11 @@ function riverGpuStep(dirty) {
     if (!(out.residual <= 0.5 * MAC_TOL)) g.iters = Math.min(20, g.iters + 2); else if (out.residual < 0.05 * MAC_TOL && g.iters > 3) g.iters--;
     g.steps++;
     macFinish();
-    if (gridAuto) riverGridWatch(g.ms);
     if (!Number.isFinite(out.residual)) { g.sync = true; g.gen++; }
+    // the watch may change the grid, and then this step's grid is gone (mac is another one): nothing more is
+    // asked of the card for it. Going on from here once counted a step out that was never sent, and with a
+    // step out for ever the new grid was never given to the card: the river stood still (seen 2026-12-17).
+    if (gridAuto) { riverGridWatch(g.ms); if (mac !== M) return; }
   }
   const fricNow = (friction > 0 || fricGrid) ? (fricDirty ? NaN : friction) : 0;
   const fields = g.rebuildSeen !== M.rebuildNo || !(fricNow === g.fricSeen);
@@ -1862,9 +1865,11 @@ function riverGpuStep(dirty) {
     g.wasFree = !!free; g.sync = false;
   }
   if (g.flight >= RIVER_GPU_FLIGHT) return;
+  // (what the step is given is made before the step is counted as out: an error here must not leave one counted)
+  const ask = { adv: MAC_ADV * GRID_K, visc: Math.min(0.2, DT * VISC * NX * NY), bnd: macGpuBnd(), iterations: g.iters, sigma: M.sigma, pressure: M.sigma > 0, src: riverGpuSrc() };
   const gen = g.gen, seq = ++g.seq, t0 = performance.now();
   g.flight++; g.asked++;
-  g.G.step({ adv: MAC_ADV * GRID_K, visc: Math.min(0.2, DT * VISC * NX * NY), bnd: macGpuBnd(), iterations: g.iters, sigma: M.sigma, pressure: M.sigma > 0, src: riverGpuSrc() })
+  g.G.step(ask)
     .then((out) => { g.flight--; g.ms = performance.now() - t0; if (gen === g.gen && seq > g.seqIn) { g.result = out; g.seqIn = seq; } })
     .catch((e) => { g.flight--; g.state = 'failed'; console.warn('The graphics card step failed and the CPU took over: ' + (e && e.message)); });
 }
