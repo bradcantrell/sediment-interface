@@ -973,6 +973,35 @@ try {
           "a scene from another tab, or a file that is not a scene, is refused and nothing changes", res.join("; "));
   }
 
+  // A run's result.json (RUN RESULTS): its scene opens as a scene file does, and the result waits in the
+  // session until the page has loaded again, then goes once to the site's backend that shows results.
+  // A site with no such backend refuses it; so does a result whose scene belongs to another tab.
+  {
+    const live = JSON.parse(app.run("sceneFileText()"));
+    const result = { kind: "test-result", v: 1, tab: live.tab, scene: live, mark: 7 };
+    const shower = app.run("backends").find(b => typeof b.openResult === "function");
+    const sess = new Map();
+    global.window.sessionStorage = { getItem: (k) => (sess.has(k) ? sess.get(k) : null), setItem: (k, v) => sess.set(k, String(v)), removeItem: (k) => sess.delete(k) };
+    const n0 = global.__reloads;
+    if (shower) {
+      const orig = shower.openResult, got = [];
+      shower.openResult = (o) => got.push(o);
+      const r = app.run("openSceneText")(JSON.stringify(result));
+      const waiting = got.length === 0 && sess.size === 1;
+      app.run("takePendingResult()"); app.run("takePendingResult()");
+      const wrong = app.run("openSceneText")(JSON.stringify(Object.assign({}, result, { scene: Object.assign({}, live, { tab: "__elsewhere" }) })));
+      shower.openResult = orig;
+      check(r.ok && global.__reloads === n0 + 1 && waiting && got.length === 1 && got[0].mark === 7 && sess.size === 0 && !wrong.ok,
+            "a run's result opens its scene, then goes once to the site that shows it",
+            `ok ${r.ok}, ${global.__reloads - n0} reload(s), waited for the load ${waiting}, handed ${got.length} time(s), another tab's: ${wrong.ok ? "OPENED" : wrong.why}`);
+    } else {
+      const r = app.run("openSceneText")(JSON.stringify(result));
+      check(!r.ok && global.__reloads === n0 && sess.size === 0, "a run's result is refused by a site that cannot show one", r.why || "opened");
+    }
+    delete global.window.sessionStorage;
+    app.run("sceneSaveArmed = true");
+  }
+
   // scene.json is found inside a ZIP: stored at the top (as the sites write it) and deflated
   // inside a folder (a case unpacked and zipped again). A ZIP without one gives null.
   {

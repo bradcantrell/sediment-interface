@@ -2061,6 +2061,7 @@ function setup() {
   mountBackends();
   mountGuide();
   if (saved) applySavedControls(saved.controls);   // the site's own controls exist only now
+  takePendingResult();                             // a run's result whose scene was just opened
   // Leaving the page (another tab, a reload, closing it) saves the scene.
   window.addEventListener('pagehide', saveScene);
   document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') saveScene(); });
@@ -3094,6 +3095,7 @@ function mountModel() {
 //                                      // THE GUIDE); after defaults to 'stats'
 //     tab:   { id: 'bridge', label: 'bridge' },   // optional, for a site that is not in
 //                                      // SITE_TABS: adds a tab for this page, marked current
+//     openResult(result) {},           // optional, shows a run's result.json (see RUN RESULTS)
 //   });
 //
 // site.js runs in this script's scope, after model.js, so a backend reads the flow directly
@@ -3602,6 +3604,8 @@ function checkSceneText(text) {
 // by the same road as a scene left on the last visit and the run starts fresh. Where the
 // browser keeps no storage it is applied in place.
 function openSceneText(text) {
+  let o = null; try { o = JSON.parse(text); } catch (e) {}
+  if (isRunResult(o)) return openRunResult(o);
   const r = checkSceneText(text);
   if (!r.ok) return r;
   const store = sceneStore();
@@ -3614,6 +3618,40 @@ function openSceneText(text) {
     applySavedScene(r.scene);
   }
   return { ok: true };
+}
+
+// RUN RESULTS
+// A case exported by a site and run elsewhere (OpenFOAM, XBeach) comes back as result.json, which
+// the case's own make_result.py writes: { kind: '<solver>-result', v, tab, scene, ... }. It opens
+// like a scene file (the "open" button, or the desktop shell): its scene is opened, so the page loads
+// again with it, and then the result is handed once to the site's backend that has openResult(result).
+// What the result holds and how it is shown belong to that site.
+function isRunResult(o) {
+  return !!(o && typeof o === 'object' && typeof o.kind === 'string' && /-result$/.test(o.kind) && o.scene && typeof o.scene === 'object');
+}
+function resultKey() { return 'sediment-interface/result/' + currentTabId(); }
+function resultStore() { try { return window.sessionStorage || null; } catch (e) { return null; } }
+function openRunResult(o) {
+  if (!backends.some(b => typeof b.openResult === 'function')) return { ok: false, why: 'this page cannot show a run result' };
+  const text = JSON.stringify(o.scene);
+  const r = checkSceneText(text);
+  if (!r.ok) return r;
+  const store = resultStore();
+  let kept = false;
+  try { if (store && sceneStore()) { store.setItem(resultKey(), JSON.stringify(o)); kept = true; } } catch (e) {}
+  const opened = openSceneText(text);
+  if (opened.ok && !kept) handResult(o);       // no reload without storage: show it now
+  return opened;
+}
+function handResult(o) {
+  for (const b of backends) if (typeof b.openResult === 'function') { try { b.openResult(o); } catch (e) { sceneMessage('the result could not be shown: ' + e.message); } return; }
+}
+// After the page has loaded a result's scene (setup, once the backends are mounted).
+function takePendingResult() {
+  const store = resultStore();
+  let o = null;
+  try { const t = store && store.getItem(resultKey()); if (t) { store.removeItem(resultKey()); o = JSON.parse(t); } } catch (e) {}
+  if (isRunResult(o)) handResult(o);
 }
 
 // scene.json inside a ZIP: { method, data } with the entry's bytes as they lie in the

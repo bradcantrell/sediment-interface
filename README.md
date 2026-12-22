@@ -47,6 +47,17 @@ snappyHexMesh -overwrite      # carves obstacles + bed from the triSurface STLs
 foamRun -solver incompressibleFluid
 ```
 
+`sh Allrun` runs those three, then writes the position and volume of every cell at the last time
+(`foamPostProcess -func writeCellCentres` and `writeCellVolumes`). After it, `python3 make_result.py`
+writes `result.json`: the flow at the last time averaged by volume through the depth onto the river's
+first grid (162 by 92 cells with the ring), the inflow speed from `0/U`, and the scene. It needs Python 3
+and nothing else, and reads the fields a line at a time. The **open** button reads `result.json` like a
+scene file. The scene comes back, and `site.js` shows three maps (OpenFOAM's speed, the live speed
+averaged over 6 s, the difference) with the speed difference (rms and bias), the vector difference and
+the correlation over the cells wet in both, as shares of each one's inflow speed, or in m/s on a site
+with a discharge. The page has a hook for this in `index.html` (RUN RESULTS): a result opens its scene,
+and once the page has loaded it goes to the backend's `openResult()`.
+
 ## Testing
 
 ```bash

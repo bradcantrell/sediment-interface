@@ -774,6 +774,7 @@
     add('Allrun', allrunSh(dom.zx || 1));
     if (ter && ter.roles) applyRoles(files, ter.roles);          // openings on other edges than west in, east out
     if (typeof state.sceneText === 'string' && state.sceneText) add('scene.json', state.sceneText);
+    add('make_result.py', makeResultPy(dom));
 
     return {
       files: files,
@@ -1273,7 +1274,72 @@
       (zx > 1 ? '# the mesh was made stretched ' + zx + ' times upward (see README): back to its true height\n' +
                 'step transformPoints "scale=(1 1 ' + (1 / zx) + ')"\n' : '') +
       'step foamRun -solver incompressibleFluid\n' +
-      'echo "done. Open the result with:  paraFoam   (or paraview, after: touch case.foam)"\n';
+      '# where each cell is and how big it is, at the last time: make_result.py needs them\n' +
+      'step foamPostProcess -func writeCellCentres -latestTime\n' +
+      'step foamPostProcess -func writeCellVolumes -latestTime\n' +
+      'echo "done. Open the result with:  paraFoam   (or paraview, after: touch case.foam)"\n' +
+      'echo "python3 make_result.py writes result.json, which the open button of the interface reads back"\n';
+  }
+
+  // make_result.py: after Allrun, writes result.json for the interface's "open" button. The flow at the
+  // last time, depth-averaged (by volume) onto the river's first grid, 162 x 92 cells over the domain with
+  // its ring, in the page's orientation (y down). Python 3 with nothing else installed; it reads the
+  // fields a line at a time, so a mesh of a million cells needs little memory.
+  function makeResultPy(dom) {
+    return [
+      '#!/usr/bin/env python3',
+      '# Writes result.json from this OpenFOAM run, for the Sediment Interface: open it there with the',
+      '# "open" button to see the solved flow beside the live one. Run it in this folder after Allrun:',
+      '#     python3 make_result.py',
+      'import json, math, os, re, sys, time',
+      'os.chdir(os.path.dirname(os.path.abspath(__file__)))',
+      'W, H = ' + dom.w.toFixed(6) + ', ' + dom.h.toFixed(6) + '      # the domain in metres, x east, y north, from 0',
+      'GX, GY = 162, 92                # the first grid of the river, with its ring of one cell',
+      'times = [d for d in os.listdir(".") if re.fullmatch(r"[0-9]+(\\.[0-9]+)?(e[+-]?[0-9]+)?", d) and float(d) > 0 and os.path.exists(os.path.join(d, "U"))]',
+      'if not times: sys.exit("no solution here yet: run sh Allrun first")',
+      't = max(times, key=float)',
+      'for f in ("C", "Vc"):',
+      '    if not os.path.exists(os.path.join(t, f)):',
+      '        sys.exit(t + "/" + f + " is missing: run  foamPostProcess -func writeCellCentres -latestTime  and  -func writeCellVolumes")',
+      'def field(name):',
+      '    # the values of the internalField of a field, one tuple a cell, read a line at a time',
+      '    with open(os.path.join(t, name)) as f:',
+      '        for line in f:',
+      '            if line.startswith("internalField"):',
+      '                if "nonuniform" not in line: sys.exit(name + " is uniform: is this a solved case?")',
+      '                break',
+      '        int(next(f)); next(f)',
+      '        for line in f:',
+      '            line = line.strip()',
+      '            if line == ")": return',
+      '            yield tuple(float(x) for x in line.strip("()").split())',
+      'n = GX * GY',
+      'su, sv, sw = [0.0] * n, [0.0] * n, [0.0] * n',
+      'cells = 0',
+      'for c, vol, U in zip(field("C"), field("Vc"), field("U")):',
+      '    i = min(GX - 1, max(0, int(c[0] / W * GX)))',
+      '    j = min(GY - 1, max(0, int((1 - c[1] / H) * GY)))',
+      '    k = j * GX + i',
+      '    su[k] += vol[0] * U[0]; sv[k] -= vol[0] * U[1]; sw[k] += vol[0]   # y runs down on the page',
+      '    cells += 1',
+      'def inflow():',
+      '    # the fastest fixed velocity on the edges of the domain in 0/U: the inflow speed',
+      '    best = 0.0',
+      '    for m in re.finditer(r"type\\s+fixedValue;\\s*value\\s+uniform\\s+\\(([^)]*)\\)", open("0/U").read()):',
+      '        v = [float(x) for x in m.group(1).split()]',
+      '        best = max(best, math.sqrt(sum(x * x for x in v)))',
+      '    return best',
+      'r4 = lambda x: round(x, 4)',
+      'res = {"kind": "openfoam-result", "v": 1, "tab": "river", "solver": "OpenFOAM",',
+      '       "made": time.strftime("%Y-%m-%dT%H:%M:%S"), "time": float(t), "cells": cells,',
+      '       "domain": {"w": W, "h": H}, "grid": {"nx": GX, "ny": GY}, "inflow": r4(inflow()),',
+      '       "ux": [r4(su[k] / sw[k]) if sw[k] > 0 else 0 for k in range(n)],',
+      '       "uy": [r4(sv[k] / sw[k]) if sw[k] > 0 else 0 for k in range(n)],',
+      '       "wet": [1 if sw[k] > 0 else 0 for k in range(n)],',
+      '       "scene": json.load(open("scene.json")) if os.path.exists("scene.json") else None}',
+      'json.dump(res, open("result.json", "w"), separators=(",", ":"))',
+      'print("wrote result.json: %d cells at time %s, depth-averaged onto %d x %d" % (cells, t, GX, GY))',
+    ].join('\n') + '\n';
   }
 
   function readmeMd(hasBed) {

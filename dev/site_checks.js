@@ -235,6 +235,48 @@ module.exports = function ({ app, S, check, ROOT }) {
     }
   }
 
+  // The result of a run comes back (make_result.py in the case, the comparison in site.js).
+  {
+    const fs = require("fs"), os = require("os"), cp = require("child_process");
+    const c = gen.generateCase(app.run("exportCaseState()"));
+    const f = (p) => (c.files.find(x => x.path === p) || {}).content || "";
+    const py = f("make_result.py"), allrun = f("Allrun");
+    // make_result.py on a hand-made solved case of four cells, two of them in one plan cell
+    let made = null, err = null;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "of-result-"));
+    try {
+      const W = c.meta.domainW, H = c.meta.domainH, cw = W / 162, ch = H / 92;
+      const list = (kind, rows) => "FoamFile {}\ninternalField   nonuniform List<" + kind + "> \n" + rows.length + "\n(\n" + rows.join("\n") + "\n)\n;\nboundaryField {}\n";
+      const at = (i, j, z) => "(" + ((i + 0.5) * cw) + " " + (H - (j + 0.5) * ch) + " " + z + ")";
+      fs.mkdirSync(path.join(dir, "0")); fs.mkdirSync(path.join(dir, "500"));
+      fs.writeFileSync(path.join(dir, "0", "U"), "inlet { type fixedValue; value uniform (1.5 0 0); }\n");
+      fs.writeFileSync(path.join(dir, "500", "C"), list("vector", [at(10, 20, 0.1), at(10, 20, 0.3), at(11, 20, 0.2), at(40, 50, 0.2)]));
+      fs.writeFileSync(path.join(dir, "500", "Vc"), list("scalar", ["1", "3", "2", "2"]));
+      fs.writeFileSync(path.join(dir, "500", "U"), list("vector", ["(1 0.4 0)", "(2 0 0)", "(0.5 -1 0)", "(0 0 0)"]));
+      fs.writeFileSync(path.join(dir, "scene.json"), app.run("sceneFileText()"));
+      fs.writeFileSync(path.join(dir, "make_result.py"), py);
+      cp.execFileSync("python3", [path.join(dir, "make_result.py")], { stdio: "pipe" });
+      made = JSON.parse(fs.readFileSync(path.join(dir, "result.json"), "utf8"));
+    } catch (e) { err = String(e.stderr || e.message).slice(0, 200); }
+    fs.rmSync(dir, { recursive: true, force: true });
+    const k = 20 * 162 + 10;
+    check(/writeCellCentres/.test(allrun) && /writeCellVolumes/.test(allrun) && made && made.kind === "openfoam-result" && made.tab === "river" && made.inflow === 1.5
+          && Math.abs(made.ux[k] - 1.75) < 1e-9 && Math.abs(made.uy[k] + 0.1) < 1e-9 && made.uy[k + 1] === 1 && made.wet.reduce((a, b) => a + b, 0) === 3 && made.scene && made.scene.tab === "river",
+          "an exported case writes result.json after its run: the flow averaged by volume onto the river's grid, y as on the page",
+          err || (made && `cell (10, 20): ${made.ux[k]}, ${made.uy[k]}; inflow ${made.inflow}; ${made.wet.reduce((a, b) => a + b, 0)} wet cells`));
+
+    // the comparison, fed the live flow itself as OpenFOAM's: no difference, correlation 1
+    const same = app.run(`(() => { const keepU = Float32Array.from(u), keepV = Float32Array.from(v);
+      for (let q = 0; q < u.length; q++) { u[q] = 1 + 0.3 * Math.sin(q * 0.37); v[q] = 0.2 * Math.cos(q * 0.11); }   // a flow with some shape
+      const gx = 162, gy = 92, n = gx * gy, r = { kind: 'openfoam-result', v: 1, tab: 'river', time: 1, cells: n, inflow: inflowVel, grid: { nx: gx, ny: gy }, ux: [], uy: [], wet: [] };
+      const probe = { gx, gy };
+      for (let j = 0; j < gy; j++) for (let i = 0; i < gx; i++) { const q = ofLiveCell(probe, i, j); r.ux.push(q < 0 ? 0 : u[q]); r.uy.push(q < 0 ? 0 : v[q]); r.wet.push(q < 0 ? 0 : 1); }
+      const was = paused; ofOpenResult(r); ofUpdate(); const s = ofStats(); ofResult = null; paused = was; u.set(keepU); v.set(keepV); return s; })()`);
+    check(same && same.n > 1000 && same.rms < 1e-9 && same.vec < 1e-9 && same.r > 0.999999,
+          "the OpenFOAM comparison of the live flow against itself finds no difference",
+          same && `${same.n} cells, rms ${same.rms}, correlation ${same.r}`);
+  }
+
   app.setObstacles([]);
   app.run("solidMaskDirty = true");
 };
