@@ -415,7 +415,7 @@
   function transportProperties() {
     return foamFile(HDR_V1912, 'dictionary', 'transportProperties') +
       '\n' +
-      'viscosityModel  constant;\n' +
+      'viscosityModel  constant;\ntransportModel  Newtonian;\n' +
       'nu              [0 2 -1 0 0 0 0] 1e-06;  // water\n';
   }
 
@@ -1252,10 +1252,22 @@
   // executable bit, so the README runs it through sh.
   function allrunSh(zx) {
     return '#!/bin/sh\n' +
-      '# Runs this case from start to finish with OpenFOAM 14:  sh Allrun\n' +
+      '# Runs this case from start to finish:  sh Allrun\n' +
+      '# With OpenFOAM 14 from openfoam.org, or a version from openfoam.com (v2512 and later).\n' +
       'cd "$(dirname "$0")" || exit 1\n' +
+      'case "$WM_PROJECT_VERSION" in v[0-9]*)\n' +
+      '  # openfoam.com has the same solver and tools under other names. These stand in for them, so the\n' +
+      '  # steps below and their logs are the same for both.\n' +
+      '  foamRun() { simpleFoam; }\n' +
+      '  # Its k-epsilon has no limit on the eddy viscosity, and the flow can run away while it starts up. So\n' +
+      '  # it takes smaller steps towards the answer, and limits the velocity gradient at sharp edges.\n' +
+      '  { foamDictionary system/fvSchemes -entry gradSchemes/grad\\(U\\) -set "cellLimited Gauss linear 1" &&\n' +
+      '    foamDictionary system/fvSolution -entry relaxationFactors/equations -set "{ U 0.5; k 0.5; epsilon 0.5; }"; } > log.settings 2>&1 || exit 1\n' +
+      '  foamPostProcess() { postProcess "$@" && for v in [0-9]*/V; do [ ! -f "$v" ] || cp "$v" "${v}c"; done; }   # it calls the volumes V, not Vc\n' +
+      (zx > 1 ? '  transformPoints() { command transformPoints -scale "${1#scale=}"; }\n' : '') +
+      ';; esac\n' +
       'if ! command -v foamRun >/dev/null 2>&1; then\n' +
-      '  echo "OpenFOAM 14 is not set up in this shell. Load it first, for example:" >&2\n' +
+      '  echo "OpenFOAM is not set up in this shell. Load it first, for example:" >&2\n' +
       '  echo "  . /opt/openfoam14/etc/bashrc" >&2\n' +
       '  exit 1\n' +
       'fi\n' +
@@ -1344,13 +1356,14 @@
 
   function readmeMd(hasBed) {
     let md = '# Sediment Interface \u2192 OpenFOAM case\n\n';
-    md += '## Run (OpenFOAM 14)\n\n';
-    md += 'Unpack the ZIP, load OpenFOAM 14 in a shell, and from this folder run\n\n';
+    md += '## Run (OpenFOAM)\n\n';
+    md += 'Unpack the ZIP, load OpenFOAM in a shell (14 from openfoam.org, or v2512 or later from\n';
+    md += 'openfoam.com), and from this folder run\n\n';
     md += '    sh Allrun\n\n';
     md += 'which runs these three steps and writes a log for each:\n\n';
     md += '    blockMesh\n';
     md += '    snappyHexMesh -overwrite     # carves obstacles + bed from triSurface STLs\n';
-    md += '    foamRun -solver incompressibleFluid\n\n';
+    md += '    foamRun -solver incompressibleFluid      # simpleFoam with openfoam.com\n\n';
     md += '## Open the scene again\n\n';
     md += 'scene.json is the drawing this case was made from. In the Sediment Interface, on the\n';
     md += 'river tab, press "open" and pick scene.json or the ZIP itself.\n\n';

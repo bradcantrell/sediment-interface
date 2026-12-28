@@ -50,7 +50,9 @@ module.exports = function ({ app, S, check, ROOT }) {
     const readme = (packed.files.find(f => f.path === "README.md") || {}).content || "";
     const steps = ["blockMesh", "snappyHexMesh -overwrite", "foamRun -solver incompressibleFluid"];
     check(opens.ok && opens.scene.obstacles.length === 2 && steps.every(x => allrun.includes("step " + x) && readme.includes(x)) &&
-          /sh Allrun/.test(readme) && /scene\.json/.test(readme),
+          /sh Allrun/.test(readme) && /scene\.json/.test(readme) &&
+          /case "\$WM_PROJECT_VERSION" in v\[0-9\]\*\)[\s\S]*foamRun\(\) \{ simpleFoam; \}[\s\S]*foamPostProcess\(\)[\s\S]*;; esac/.test(allrun) &&
+          packed.files.some(f => /transportProperties$/.test(f.path) && /transportModel\s+Newtonian;/.test(f.content)),
           "the exported ZIP holds a run script with the README's steps and a scene the interface opens again",
           opens.ok ? `scene.json ${text.length} bytes, ${opens.scene.obstacles.length} obstacles; Allrun ${allrun.split("\n").length - 1} lines` : opens.why);
   }

@@ -1,6 +1,6 @@
 # Sediment Interface
 
-A browser-based sediment-flow sandbox and **OpenFOAM case exporter**. Draw a bed profile, place obstacles in a real-time 2D flow, and export a complete, runnable OpenFOAM 14 case — entirely client-side, no server required.
+A browser-based sediment-flow sandbox and **OpenFOAM case exporter**. Draw a bed profile, place obstacles in a real-time 2D flow, and export a complete, runnable OpenFOAM case — entirely client-side, no server required.
 
 ## What it does
 
@@ -11,7 +11,7 @@ A browser-based sediment-flow sandbox and **OpenFOAM case exporter**. Draw a bed
 - **Zoom** — the mouse wheel zooms in on the pointer, up to 10x. The middle button pans, and so do Alt (Option) with a drag and the arrow keys. A thumbnail at the top left shows where you are and how far in. Shift and the wheel rotate the selected object; `0` zooms back out.
 - **Touch and small screens** — one finger places, drags and resizes objects and draws the bed; two fingers pinch to zoom and drag to pan. On a touch screen or a window narrower than 900 px a tool bar at the bottom does what the keys do (shape, turn, delete, pause, restart, unzoom), and below 900 px the sidebar becomes a drawer behind the **controls** button. Resizing the window, or turning a tablet, stretches the whole scene with it, the bed and deposits included. The canvas never gets smaller than 320 × 240.
 - **Model tabs** — switch between the river and the coast from the top of the sidebar. Each keeps its own scene in your browser (the objects, the drawn bed, the settings and the view), so coming back finds them where you left them; the run itself starts again.
-- **OpenFOAM export** — builds a full case (`blockMeshDict`, `snappyHexMeshDict`, boundary + initial fields, obstacle and bed STLs) and downloads it as a ZIP. The ZIP runs on your own machine with `sh Allrun` (OpenFOAM 14) and carries the scene as `scene.json`.
+- **OpenFOAM export** — builds a full case (`blockMeshDict`, `snappyHexMeshDict`, boundary + initial fields, obstacle and bed STLs) and downloads it as a ZIP. The ZIP runs on your own machine with `sh Allrun` (OpenFOAM 14 from openfoam.org, or v2512 or later from openfoam.com) and carries the scene as `scene.json`.
 - **Open a scene** — the `open` button reads `scene.json`, or the exported ZIP itself, and puts the drawing and settings back.
 
 ## How it is built
@@ -37,7 +37,7 @@ Fully static. Open `index.html` directly in a browser, or serve it from any stat
 
 New to it? Press **? guide** in the bottom left corner, or the `?` key, for a walkthrough that lights up each part of the screen and explains it. The key list along the bottom shows whenever the run is paused.
 
-## Running an exported case (OpenFOAM 14)
+## Running an exported case
 
 Unzip the exported `sediment-openfoam-case.zip`, then:
 
@@ -47,7 +47,10 @@ snappyHexMesh -overwrite      # carves obstacles + bed from the triSurface STLs
 foamRun -solver incompressibleFluid
 ```
 
-`sh Allrun` runs those three, then writes the position and volume of every cell at the last time
+Those are the steps with OpenFOAM 14 from openfoam.org. With openfoam.com (tested on v2512) the last one is
+`simpleFoam`. `sh Allrun` works with both. It looks at which one is loaded and uses its names.
+
+It runs those three, then writes the position and volume of every cell at the last time
 (`foamPostProcess -func writeCellCentres` and `writeCellVolumes`). After it, `python3 make_result.py`
 writes `result.json`: the flow at the last time averaged by volume through the depth onto the river's
 first grid (162 by 92 cells with the ring), the inflow speed from `0/U`, and the scene. It needs Python 3

@@ -1,7 +1,7 @@
 // site.js for the public Sediment Interface: the OpenFOAM case export.
 //
 // index.html is the shared interface and is the same file in every repo that uses it. This
-// file is what this repo does with the drawn scene: it packs it into a runnable OpenFOAM 14
+// file is what this repo does with the drawn scene: it packs it into a runnable OpenFOAM
 // case and downloads it as a ZIP, entirely in the browser. See SITE EXTENSION POINT in
 // index.html for what a backend can provide.
 
@@ -208,7 +208,7 @@ registerBackend({
   guide: [
     { id: 'export', target: ['#export-btn', '#export-result'], title: 'Export', text:
       `<p><b>EXPORT CASE</b> writes this scene as a case for OpenFOAM, a full engineering flow solver, and downloads it as a ZIP. Inside are the setup files, an Allrun script that runs the whole case, and scene.json, which is this scene.</p>
-       <p>This is how a sketch here becomes a proper simulation. It was tested on OpenFOAM 14, and it runs there as it is. The <b>open</b> button at the top reads the ZIP back in, so the scene can always be recovered from the case.</p>
+       <p>This is how a sketch here becomes a proper simulation. It was tested on OpenFOAM 14 from openfoam.org and on v2512 from openfoam.com, and it runs in both as it is. The <b>open</b> button at the top reads the ZIP back in, so the scene can always be recovered from the case.</p>
        <p>Once the OpenFOAM case has run, <b>python3 make_result.py</b> in the case folder writes result.json. Load that file with the <b>open</b> button and the scene comes back with three maps beside it. One shows the speed OpenFOAM found, averaged through the depth. One shows the live speed, averaged over a few seconds. The third shows the difference, and the numbers are in the sidebar. The <b>close</b> button puts them away.</p>` },
   ],
   mount(slot) {
