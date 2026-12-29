@@ -7,7 +7,7 @@ CASE is the exported case after its run (z in the case = elevation - floor, read
 GRID.f32 the terrain (160 x 90 float32, metres, row 0 the north edge); BROWSER_PREFIX the river's fields
 (PREFIX_u.bin, _v.bin, _active.bin: 162 x 92 float32/uint8, solver speeds) and SCALE their factor to m/s.
 OpenFOAM's speed is averaged over the depth at each flow cell (five points, 10% to 90% of the depth).
-Plain python3 with no DISPLAY (pvpython hangs on vlmars).
+Plain python3 with no DISPLAY (pvpython can hang where a display is set).
 """
 import sys, re, numpy as np
 from paraview.simple import *

@@ -1,5 +1,5 @@
 // Imported surfaces: a mesh modelled in Rhino or Blender, read from an OBJ file and turned into a grid of
-// heights the models can run on (Brad 2026-12-10). Stage 1: this file stands alone, no page loads it yet.
+// heights the models can run on. Stage 1: this file stands alone, no page loads it yet.
 //
 //   const model = SURFACE.parseOBJ(text, { up: 'auto' | 'z' | 'y', scale: 1 })
 //     -> { groups: [{ name, tris: Float64Array (9 numbers a triangle: x y z, three times), bounds,

@@ -81,7 +81,7 @@ function surfPlace(on) {
   if (!on && surfUI.placing) paused = surfUI.wasPaused;
   surfUI.placing = on; surfUI.grab = null;
 }
-// A height map in one colour range (Brad 2026-12-11): a slate that lightens with height, from the lowest
+// A height map in one colour range: a slate that lightens with height, from the lowest
 // ground shown to the highest, with nothing in it that says land or water. It stays in the background, light
 // and little saturated, so the mesh drawn over it and the water moving over it are what is read. Where the
 // water's edge lies is a thin line (surfShore), not a change of colour.

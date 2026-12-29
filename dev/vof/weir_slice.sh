@@ -1,7 +1,7 @@
 #!/bin/bash
 # A wall as a weir, in OpenFOAM with a free surface (roadmap step 2g): the check for the weirs of step 2c.
 #
-#   bash dev/vof/weir_slice.sh [case dir] [end time, s] [coarse]      (default /mnt/scratch/surface-test/vof/weir, 120 s;
+#   bash dev/vof/weir_slice.sh [case dir] [end time, s] [coarse]      (default weir/ in the temporary folder, 120 s;
 #   a third word halves the cells each way: 0.5 m by 0.1 m, an eighth of the time)
 #
 # A vertical slice along the channel of the harness's weir check: ground 2 m under the level set, a wall
@@ -12,7 +12,7 @@
 # the level set is y = 2, the wall's top y = 2.3.
 # Prints the water over the wall's top 40 m and 20 m above the wall, beside the formula's 121.6 cm.
 set -e
-CASE=${1:-/mnt/scratch/surface-test/vof/weir}; END=${2:-120}; DIV=1; [ -n "$3" ] && DIV=2
+CASE=${1:-${TMPDIR:-/tmp}/weir}; END=${2:-120}; DIV=1; [ -n "$3" ] && DIV=2
 set +e; source /opt/openfoam14/etc/bashrc ParaView_TYPE=none; set -e
 rm -rf "$CASE"; mkdir -p "$(dirname "$CASE")"; cp -r "$FOAM_TUTORIALS/incompressibleVoF/weirOverflow" "$CASE"; cd "$CASE"
 Q=2.2857

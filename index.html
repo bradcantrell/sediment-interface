@@ -511,7 +511,7 @@ let showHelp = true;
 let showElev = false;
 // Grains drawn as streaks along their path (on) or as dots with a fading trail (off).
 let showStreaks = true;
-// The drawn bed's colour ramp and contours. Off by default (Brad, 2026-11-18): over a drawn
+// The drawn bed's colour ramp and contours. Off by default: over a drawn
 // slope the ramp was strong enough to make the scene hard to read. The bed acts on the flow
 // either way; a model that draws its own bed (renderBed, the coast) always shows it.
 let showRelief = false;
@@ -3514,7 +3514,7 @@ function readSavedScene() {
 // scene is stretched the same way and stays over the same cells. Elevations are not pixels.
 // A cross-section belongs to the transect point with the same x, so both are scaled by the
 // same multiplication and still match exactly.
-// Objects move with the canvas and keep their size and shape (Brad, 2026-11-18: turning a
+// Objects move with the canvas and keep their size and shape (turning a
 // phone from portrait to landscape stretched every object, a circle to twice its width). The
 // drawn bed and its cross-sections are ground, and stretch with it.
 function stretchScene(sx, sy) {

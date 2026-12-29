@@ -1689,7 +1689,7 @@ function macFinish() {
 }
 
 // ── The bed step on another thread (a worker) ──
-// On a finer grid the bed step is most of a frame (74 ms at 646 by 366 on vlmars, 2026-12-12), and the flow step
+// On a finer grid the bed step is most of a frame (74 ms at 646 by 366 on a desktop computer), and the flow step
 // beside it is on the card. So there the bed is moved by a worker, off the page's frame: the same functions as
 // above, handed over as their own text (nothing is written twice), given this step's speeds and the bed, and
 // giving the bed back. One step is out at a time; a flow step that ends while the worker is still busy moves no
@@ -1897,7 +1897,7 @@ function riverGpuStep(dirty) {
 // travel at the default inflow, two depths: eddies of the depth's size, which is what mixes a
 // river across. First shipped at 0.02 and 10 frames, which shook the grains: their step
 // turned nine times as much from frame to frame as with no spread (0.133 against 0.015 of the
-// step), and Brad saw it on the page. At 0.01 and 60 it turns 0.023, and 0.079 in slow water,
+// step), and it showed on the page. At 0.01 and 60 it turns 0.023, and 0.079 in slow water,
 // less than the 0.126 with none, and the box behind a circle still gets 264 against 16.
 let SPREAD_E = 0.01;
 let SPREAD_FRAMES = 60;
@@ -2099,7 +2099,7 @@ function surfStructures() {
 // from its mesh if the model is in memory, and otherwise its heights are carried over cell by cell; what the
 // water has cut and built is carried over the same way.
 let riverGridQuiet = false;            // a restore is about to set the site itself
-// The page picks its own grid (Brad 2026-12-11: chosen from the site and the machine, and the user can set it).
+// The page picks its own grid (chosen from the site and the machine, and the user can set it).
 // It times its flow steps. With time to spare it goes one grid finer, and if a grid turns out too slow it
 // comes back and does not try that one again until the scene is another scene (a site run or removed).
 // Machines and scenes differ fivefold at the same grid (roadmap step 1b), so it is measured, not guessed.
