@@ -86,6 +86,11 @@ Rules:
   used by both. `ghostType` is the tool in hand, and clicking an object does not change it. A model adds
   buttons for its own kinds with `model.tools`; `model.brush()` says a model's brush has the canvas and
   `model.brush(false)` lays it down when a tool is picked.
+- **Copies**: `cloneObject()` is the one way to copy an object (it drops `fromModel` and `name`, so bringing an
+  imported model's structures in again leaves the copy alone). `lastCopy` holds the last object and its copy, and
+  the next duplicate or row carries on by that step. `row` is a row being laid out: only outlines until
+  `placeRow()`. A model with a scale gives `model.metresPerPx()`, and the spacing is then in metres; without one
+  it is in the object's own lengths. `model.rowDirection` is the way a row runs first (the coast: along the shore).
 - **Undo** compares: when the pointer, a key or a control is let go, `undoCommit()` compares the objects and
   the drawn bed with how they last were, so nothing that changes them has to say so. A model that replaces
   the site under them calls `undoReset()`. What the run did to the ground and the settings are not in it.

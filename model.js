@@ -2572,6 +2572,8 @@ registerModel({
     note: (t) => t > 0 ? 'A wall. Across the whole river it makes a dam.' : 'Under the water. The river and its sand pass over it.',
   },
   isSolid(ob) { return obTop(ob) > 0; },
+  // On an imported site the river has a scale; without one it has none to tell a spacing in.
+  metresPerPx() { return terrain ? { x: terrain.cell / cellW, y: terrain.cell / cellH } : null; },
 
   // The drawn bed or the deposit changed: the flow depth has to be rebuilt.
   // (On a finer grid a rebuild of the solver's matrix is dear, and this is called every time the bed surface is

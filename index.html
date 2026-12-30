@@ -158,6 +158,25 @@
     body.narrow #ob-height input[type="range"]::-webkit-slider-thumb { width: 22px; height: 22px; }   /* a finger, not a pointer */
     body.narrow #ob-height input[type="range"] { margin: 12px 0 10px; }
     #ob-height .oh-note { margin-top: 3px; color: rgba(255,255,255,0.45); white-space: normal; }
+    /* Repeat: how many, how far apart and which way, under the tool bar (over it where the bar is at the bottom). */
+    #row-panel {
+      position: fixed; z-index: 31; display: none; padding: 8px 10px 9px; width: 212px; box-sizing: border-box;
+      background: rgba(12,14,22,0.94); border: 1px solid rgba(255,200,100,0.35); border-radius: 4px;
+      font-size: 11px; color: rgba(255,255,255,0.75); user-select: none;
+    }
+    #row-panel label { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; }
+    #row-panel input {
+      width: 74px; box-sizing: border-box; padding: 3px 5px; font: 12px 'Courier New', monospace; text-align: right;
+      color: rgba(255,200,100,0.95); background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.18); border-radius: 2px;
+    }
+    #row-panel .rp-note { margin: 2px 0 7px; color: rgba(255,255,255,0.5); line-height: 1.35; }
+    #row-panel .rp-btns { display: flex; gap: 6px; }
+    #row-panel button {
+      flex: 1; padding: 4px 0; font: 12px 'Courier New', monospace; color: rgba(255,255,255,0.75); cursor: pointer;
+      background: transparent; border: 1px solid rgba(255,255,255,0.2); border-radius: 2px;
+    }
+    #row-panel #row-place { color: rgba(255,200,100,0.95); border-color: rgba(255,200,100,0.5); }
+    #row-panel button:disabled { opacity: 0.35; cursor: default; }
     /* The zoom thumbnail, top left, shown only while zoomed in. */
     #zoom-box {
       position: fixed; top: calc(var(--tl, 0px) + 64px); left: 12px; z-index: 20; display: none;
@@ -169,7 +188,7 @@
     #timeline-bar {
       position: fixed; top: 0; left: 0;
       width: calc(100vw - var(--side));
-      max-height: 55vh; overflow-y: auto;
+      max-height: 35vh; overflow-y: auto;
       background: rgba(8,8,16,0.96);
       border-bottom: 1px solid rgba(255,255,255,0.07);
       z-index: 40; display: none;
@@ -360,6 +379,13 @@
 
 <div id="zoom-box"><canvas id="zoom-map"></canvas><div id="zoom-text"></div></div>
 
+<div id="row-panel" role="group" aria-label="repeat the selected object">
+  <label>in the row<input type="number" id="row-n" min="2" max="60" step="1"></label>
+  <label><span id="row-gap-name">spacing</span><input type="number" id="row-gap" min="0" step="any"></label>
+  <label>direction &deg;<input type="number" id="row-ang" step="any"></label>
+  <div class="rp-note" id="row-note"></div>
+  <div class="rp-btns"><button id="row-place">place</button><button id="row-cancel">cancel</button></div>
+</div>
 <div id="ob-height" role="group" aria-label="height of the selected object">
   <div class="oh-row"><span>height</span><span class="oh-val" id="ob-height-val"></span></div>
   <input type="range" id="ob-height-slider" aria-label="height">
@@ -385,11 +411,13 @@
   <span class="sep"></span>
   <button id="tool-rotl" title="turn left (shift + wheel)" aria-label="turn left"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 7.5 A6 6 0 1 1 4.5 12"/><polyline points="2.8,4.6 5.5,7.6 8.6,5.4"/></svg></button><button id="tool-rotr" title="turn right (shift + wheel)" aria-label="turn right"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M14.5 7.5 A6 6 0 1 0 15.5 12"/><polyline points="17.2,4.6 14.5,7.6 11.4,5.4"/></svg></button><button id="tool-delete" title="delete the selected object (backspace)" aria-label="delete"><svg viewBox="0 0 20 20" aria-hidden="true"><line x1="5" y1="5" x2="15" y2="15"/><line x1="15" y1="5" x2="5" y2="15"/></svg></button>
   <span class="sep"></span>
+  <button id="tool-copy" title="duplicate the selected object (Ctrl or Cmd + D, or Alt-drag it)" aria-label="duplicate"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9"/><polyline points="15,7.5 16.5,7.5 16.5,16.5 7.5,16.5 7.5,15"/></svg></button><button id="tool-row" title="repeat the selected object in a row (Ctrl or Cmd + shift + D)" aria-label="repeat in a row"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="7.5" width="3.6" height="5"/><rect x="8.2" y="7.5" width="3.6" height="5"/><rect x="13.9" y="7.5" width="3.6" height="5"/></svg></button>
+  <span class="sep"></span>
   <button id="tool-undo" class="in-bed" title="undo (Ctrl or Cmd + Z)" aria-label="undo"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 8 H12 A4 4 0 0 1 12 16 H7"/><polyline points="7,4.8 3.8,8 7,11.2"/></svg></button><button id="tool-redo" class="in-bed" title="redo (Ctrl or Cmd + shift + Z)" aria-label="redo"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 8 H8 A4 4 0 0 0 8 16 H13"/><polyline points="13,4.8 16.2,8 13,11.2"/></svg></button>
   <span class="sep"></span>
   <button id="tool-bed" class="in-bed" title="edit the bed profile (M)" aria-label="edit the bed"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 14 C6 9 8 15 11 11 S15 10 17.5 6.5"/><circle cx="10.4" cy="11.6" r="1.5"/></svg></button><button id="tool-pause" title="pause or run (space)" aria-label="run"></button><button id="tool-restart" title="restart the sediment (R)" aria-label="restart"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 10 A5.5 5.5 0 1 1 13.4 5.7"/><polyline points="11.6,3.2 14.2,5.8 11.4,8.2"/></svg></button><button id="tool-unzoom" title="unzoom (0)" aria-label="unzoom">1:1</button>
 </div>
-<div id="help">V select &middot; 1 circle &middot; 2 rect &middot; 3 freeform &middot; L wall &middot; shift+wheel turn &middot; [ ] size &middot; backspace delete &middot; Ctrl+Z undo &middot; wheel zoom &middot; middle-drag, Alt-drag or arrows pan &middot; 0 unzoom &middot; F flow &middot; G grid &middot; M bed &middot; space pause &middot; R restart &middot; S picture &middot; H help &middot; ? guide<span id="help-site"></span></div>
+<div id="help">V select &middot; 1 circle &middot; 2 rect &middot; 3 freeform &middot; L wall &middot; shift+wheel turn &middot; [ ] size &middot; backspace delete &middot; Ctrl+D copy &middot; Ctrl+Z undo &middot; wheel zoom &middot; middle-drag or arrows pan &middot; 0 unzoom &middot; F flow &middot; G grid &middot; M bed &middot; space pause &middot; R restart &middot; S picture &middot; H help &middot; ? guide<span id="help-site"></span></div>
 
 <script>
 // ─────────────────────────────────────────────
@@ -566,12 +594,12 @@ function panMove(cx, cy) {
   clampView(); viewChanged();
 }
 function panEnd() { panDrag = null; }
-// The middle button, or Alt (Option on a Mac) with the left button, pans: a trackpad or a
-// mouse without a middle button can pan too. The browser's middle-click autoscroll is
+// The middle button, or Alt (Option on a Mac) with the left button on open ground, pans: a trackpad or a
+// mouse without a middle button can pan too. (Alt on an object pulls a copy off it: mousePressed.) The browser's middle-click autoscroll is
 // cancelled on the canvas at any zoom.
 function canvasMouseDown(e) {
   if (e.button === 1) { e.preventDefault(); panStart(e.clientX, e.clientY); }
-  else if (e.button === 0 && e.altKey && panStart(e.clientX, e.clientY)) e.preventDefault();
+  else if (e.button === 0 && e.altKey && !altCopies(e.clientX, e.clientY) && panStart(e.clientX, e.clientY)) e.preventDefault();
 }
 // The arrow keys pan too, held down for a steady glide (not while a slider or field has the
 // keys, and not while the guide is open, where they turn its pages).
@@ -1904,6 +1932,7 @@ function setup() {
   if (!model) throw new Error('no model registered: index.html needs a model.js next to it');
   mountModel();
   wireObjectHeightPanel();
+  wireRowPanel();
   if (model.init) model.init();
 
   depoBuffer = createGraphics(width, height);
@@ -2136,7 +2165,7 @@ function draw() {
   drawSpotElevations();
   drawParticles();
   drawObstacles();
-  if (!bedMode) drawGhost();
+  if (!bedMode) { if (row) drawRow(); else drawGhost(); }
   if (model.drawOverlay) model.drawOverlay();   // a model's own drawing over the particles
 
   if (showGrid) {
@@ -2156,6 +2185,7 @@ function draw() {
   drawZoomMap();
   updateHUD();
   updateObjectHeightPanel();
+  updateRowPanel();
   undoFrame();
 }
 
@@ -2224,7 +2254,7 @@ function updateObjectHeightPanel() {
   const el = document.getElementById('ob-height');
   if (!el) return;
   const ob = selectedIdx >= 0 ? obstacles[selectedIdx] : null;
-  const show = !!(ob && obHasHeight(ob) && !bedMode && !(typeof guide !== 'undefined' && guide.open));
+  const show = !!(ob && obHasHeight(ob) && !bedMode && !row && !(typeof guide !== 'undefined' && guide.open));
   el.style.display = show ? 'block' : 'none';
   if (!show) { obHeightFor = -2; return; }
   const oh = model.objectHeight, sl = document.getElementById('ob-height-slider'), top = obTop(ob);
@@ -2422,6 +2452,169 @@ function drawDragEnd() {
   if (d && d.wall && dist(d.x0, d.y0, wmX, wmY) * viewZ >= DRAW_SLIP) addWall(d.x0, d.y0, wmX, wmY);
 }
 
+// ── Copies ──
+// A copy keeps everything the object was given: size, turn, height, material, timing. Duplicating the copy
+// again carries on by the same step, wherever the first copy was dragged to, so two objects set the pace of a row.
+let lastCopy = null;             // { from, to }: the objects themselves
+function cloneObject(ob) {
+  const c = Object.assign({}, ob);
+  if (ob.clips) c.clips = ob.clips.map(k => Object.assign({}, k));
+  if (ob.points) c.points = ob.points.map(p => Object.assign({}, p));
+  delete c.fromModel; delete c.name;         // drawn here now: bringing the model's own structures in again leaves it alone
+  return c;
+}
+// How far the object reaches across and down the canvas, as it is turned.
+function objectExtent(ob) {
+  const a = (ob.rotation || 0) * PI / 180, co = Math.cos(a), si = Math.sin(a);
+  if (ob.type === 'circle') return [obW(ob), obW(ob)];
+  if (ob.type === 'poly') {
+    const X = ob.points.map(p => p.x * co - p.y * si), Y = ob.points.map(p => p.x * si + p.y * co);
+    return [Math.max(...X) - Math.min(...X), Math.max(...Y) - Math.min(...Y)];
+  }
+  return [Math.abs(obW(ob) * co) + Math.abs(obH(ob) * si), Math.abs(obW(ob) * si) + Math.abs(obH(ob) * co)];
+}
+function onSite(x, y) { return x >= 0 && x <= width && y >= 0 && y <= height; }
+// Where a copy goes: on by the last step, or beside the object across its narrow side, on the site.
+function copyStep(ob) {
+  if (lastCopy && lastCopy.to === ob && obstacles.includes(lastCopy.from)) {
+    const dx = ob.x - lastCopy.from.x, dy = ob.y - lastCopy.from.y;
+    if (Math.hypot(dx, dy) > 1 && onSite(ob.x + dx, ob.y + dy)) return [dx, dy];
+  }
+  const [ex, ey] = objectExtent(ob), gap = 10, X = [ex + gap, 0], Y = [0, ey + gap];
+  const first = Math.abs(ex - ey) < 1 ? (rowAlong() === 90 ? [Y, X] : [X, Y]) : ex < ey ? [X, Y] : [Y, X];
+  for (const [dx, dy] of first) for (const k of [1, -1]) if (onSite(ob.x + k * dx, ob.y + k * dy)) return [k * dx, k * dy];
+  return [gap, gap];
+}
+function duplicateSelected() {
+  const ob = obstacles[selectedIdx];
+  if (bedMode || !ob || undoBusy()) return;
+  const [dx, dy] = copyStep(ob), c = cloneObject(ob);
+  c.x += dx; c.y += dy; putObject(c); lastCopy = { from: ob, to: c };
+  selectedIdx = obstacles.length - 1; selectedClip = -1;
+}
+// Alt with the button down on an object: a copy comes off it. (Not under a model's brush, and not in the
+// middle of a freeform shape.)
+function altCopies(cx, cy) {
+  if (bedMode || row || polyPoints.length || (model && model.brush && model.brush())) return false;
+  const p = canvasPoint({ clientX: cx, clientY: cy });
+  return hitTestObstacle(viewX + p.x / viewZ, viewY + p.y / viewZ) >= 0;
+}
+
+// Repeat: the selected object laid out in a row. The row is drawn as outlines while its number, its spacing
+// and its direction are set, in the panel or by dragging the far end, and becomes objects when it is placed.
+const ROW_MAX = 60;
+let row = null;                  // { ob, n, px, ang, drag }: px the step on the canvas, ang the way it runs (degrees, clockwise)
+let rowN = 5;
+function rowAlong() { return (model && model.rowDirection) || 0; }
+// Metres along a canvas direction, for a model that has a scale (model.metresPerPx()); without one a spacing
+// is told in the object's own lengths.
+function rowUnit(ang, ob) {
+  const m = model && model.metresPerPx ? model.metresPerPx() : null, a = ang * PI / 180;
+  if (m) return { name: 'spacing (m)', per: Math.hypot(Math.cos(a) * m.x, Math.sin(a) * m.y) };
+  const e = ob.type === 'poly' ? Math.max(...objectExtent(ob)) : Math.max(obW(ob), obH(ob));
+  return { name: 'spacing (× size)', per: 1 / Math.max(1, e) };
+}
+function openRow() {
+  const ob = obstacles[selectedIdx];
+  if (bedMode || !ob || undoBusy()) return;
+  if (row) { closeRow(); return; }
+  let ang = rowAlong(), px;
+  if (lastCopy && lastCopy.to === ob && obstacles.includes(lastCopy.from)) {      // on from the copy just placed
+    const dx = ob.x - lastCopy.from.x, dy = ob.y - lastCopy.from.y; px = Math.hypot(dx, dy); if (px > 1) ang = Math.atan2(dy, dx) * 180 / PI;
+  }
+  if (!(px > 1)) {
+    const e = objectExtent(ob), a = ang * PI / 180; px = 2 * Math.max(e[0], e[1]);
+    // toward the side with more room
+    const x = ob.x + Math.cos(a) * px * (rowN - 1), y = ob.y + Math.sin(a) * px * (rowN - 1);
+    if (!onSite(x, y) && (Math.cos(a) * (ob.x - width / 2) + Math.sin(a) * (ob.y - height / 2)) > 0) ang -= 180;
+  }
+  row = { ob, n: rowN, px, ang, drag: null };
+  drawDrag = null; polyPoints = []; fillRowPanel();
+}
+function closeRow() { row = null; const el = document.getElementById('row-panel'); if (el) el.style.display = 'none'; }
+function rowSpots() {
+  const out = [], a = row.ang * PI / 180;
+  for (let k = 1; k < row.n; k++) { const x = row.ob.x + Math.cos(a) * row.px * k, y = row.ob.y + Math.sin(a) * row.px * k; if (!onSite(x, y)) break; out.push({ x, y, k }); }
+  return out;
+}
+function placeRow() {
+  if (!row) return;
+  const spots = row.px > 1 ? rowSpots() : [], src = row.ob; rowN = row.n;
+  let prev = src;
+  for (const p of spots) { const c = cloneObject(src); c.x = p.x; c.y = p.y; putObject(c); lastCopy = { from: prev, to: c }; prev = c; }
+  if (spots.length) { selectedIdx = obstacles.length - 1; selectedClip = -1; }
+  closeRow();
+}
+function fillRowPanel() {
+  const set = (id, v) => { const el = document.getElementById(id); if (el && document.activeElement !== el) el.value = String(v); };
+  const u = rowUnit(row.ang, row.ob);
+  set('row-n', row.n); set('row-gap', +(row.px * u.per).toFixed(u.name.includes('size') ? 2 : 1)); set('row-ang', +(((row.ang + 180) % 360 + 360) % 360 - 180).toFixed(1));
+  document.getElementById('row-gap-name').textContent = u.name;
+}
+// Every frame: the panel follows the selection, and the bar's buttons know whether there is one.
+function updateRowPanel() {
+  const ob = !bedMode && selectedIdx >= 0 ? obstacles[selectedIdx] : null;
+  for (const id of ['tool-copy', 'tool-row', 'tool-delete']) { const b = document.getElementById(id); if (b && b.disabled !== !ob) b.disabled = !ob; }
+  const lit = document.getElementById('tool-row'); if (lit && lit.classList) lit.classList.toggle('on', !!row);
+  if (!row) return;
+  if (!ob || (typeof guide !== 'undefined' && guide.open)) { closeRow(); return; }
+  if (ob !== row.ob) { row.ob = ob; fillRowPanel(); }
+  const el = document.getElementById('row-panel'); if (!el) return;
+  const got = row.px > 1 ? rowSpots().length : 0;
+  document.getElementById('row-note').textContent = got === row.n - 1 ? 'Drag the last one on the site to turn or stretch the row.'
+    : got ? `${got + 1} of ${row.n} fit on the site.` : 'None fit. Try a smaller spacing or another direction.';
+  document.getElementById('row-place').disabled = !got;
+  el.style.display = 'block';
+  const bar = document.getElementById('tools'), r = bar && bar.getBoundingClientRect ? bar.getBoundingClientRect() : null;
+  if (!r || !r.width) return;
+  const w = el.offsetWidth || 212, h = el.offsetHeight || 150, low = r.top > window.innerHeight / 2;
+  el.style.left = (low ? Math.max(8, r.left + (r.width - w) / 2) : r.left) + 'px';
+  el.style.top = (low ? Math.max(8, r.top - h - 8) : r.bottom + 8) + 'px';
+}
+function drawRow() {
+  if (!row) return;
+  const k = 1 / viewZ, ob = row.ob, spots = row.px > 1 ? rowSpots() : [], end = spots[spots.length - 1];
+  for (const p of spots) {
+    push(); translate(p.x, p.y); rotate((ob.rotation || 0) * PI / 180);
+    drawingContext.setLineDash([5*k, 4*k]); noFill(); stroke(255,200,100,200); strokeWeight(1.5*k);
+    if (ob.type === 'poly') { beginShape(); for (const q of ob.points) vertex(q.x, q.y); endShape(CLOSE); }
+    else if (ob.type === 'circle') ellipse(0, 0, obW(ob));
+    else { rectMode(CENTER); rect(0, 0, obW(ob), obH(ob)); }
+    drawingContext.setLineDash([]); pop();
+  }
+  if (!end) return;
+  stroke(255,200,100,90); strokeWeight(k); line(ob.x, ob.y, end.x, end.y);
+  noStroke(); fill(255,200,100); ellipse(end.x, end.y, 10*k, 10*k);
+}
+// The far end in the hand: the row turns to it, straight along or across the site when it is nearly so.
+function rowPress(x, y) {
+  const spots = rowSpots(), end = spots[spots.length - 1];
+  if (!end) return false;
+  const [ex, ey] = objectExtent(row.ob), m = 12 / viewZ;
+  if (Math.abs(x - end.x) > Math.max(m, ex / 2) || Math.abs(y - end.y) > Math.max(m, ey / 2)) return false;
+  row.drag = { k: end.k, dx: end.x - x, dy: end.y - y }; return true;
+}
+function rowDragTo(x, y) {
+  const d = row.drag, vx = x + d.dx - row.ob.x, vy = y + d.dy - row.ob.y, L = Math.hypot(vx, vy);
+  if (L < 2 * d.k) return;
+  let ang = Math.atan2(vy, vx) * 180 / PI;
+  const square = Math.round(ang / 90) * 90; if (Math.abs(ang - square) < 2) ang = square;
+  row.ang = ang; row.px = L / d.k; fillRowPanel();
+}
+function wireRowPanel() {
+  const on = (id, t, f) => { const el = document.getElementById(id); if (el && el.addEventListener) el.addEventListener(t, f); };
+  const num = (id, f) => {
+    on(id, 'input', function () { const v = parseFloat(this.value); if (row && Number.isFinite(v)) f(v); });
+    on(id, 'change', function () { this.blur(); if (row) fillRowPanel(); });
+    on(id, 'keydown', function (e) { if (e.key === 'Enter') { this.blur(); placeRow(); } else if (e.key === 'Escape') { this.blur(); closeRow(); } });
+  };
+  num('row-n', v => { row.n = Math.max(2, Math.min(ROW_MAX, Math.round(v))); });
+  num('row-gap', v => { row.px = Math.max(0, v) / rowUnit(row.ang, row.ob).per; });
+  num('row-ang', v => { const u = rowUnit(row.ang, row.ob).per; row.ang = v; row.px *= u / rowUnit(v, row.ob).per; });      // the spacing in metres stays as it was given
+  on('row-place', 'click', function () { this.blur(); placeRow(); });
+  on('row-cancel', 'click', function () { this.blur(); closeRow(); });
+}
+
 // ── Undo ──
 // What is drawn, the objects and the bed, as it was before each change. Nothing has to say that it
 // changed something: when the pointer, a key or a control is let go, the drawing is compared with how it
@@ -2435,7 +2628,7 @@ function drawnState() {
 }
 function undoReset() { undoStack = []; redoStack = []; undoNow = drawnState(); undoDue = 0; updateTools(); }   // another site: what came before does not fit it
 function undoTouched(wait) { undoDue = Date.now() + (wait || 0); }
-function undoBusy() { return !!(dragging || resizeDrag || polyVertexDrag || drawDrag || tlDrag || editingLongPt >= 0 || editingXSStation); }
+function undoBusy() { return !!(dragging || (row && row.drag) || resizeDrag || polyVertexDrag || drawDrag || tlDrag || editingLongPt >= 0 || editingXSStation); }
 function undoCommit() {
   undoDue = 0;
   const s = drawnState();
@@ -2473,7 +2666,7 @@ function deleteObstacle(idx) { if (idx>=0&&idx<obstacles.length) { obstacles.spl
 
 function mousePressed(event) {
   if (guide.open) return;      // the guide explains the canvas; it does not let a click through
-  if (event && event.target) { let t=event.target; if (t.closest('#sidebar')||t.closest('#ob-height')||t.closest('#tools')||t.closest('#stats-box')||t.tagName==='BUTTON'||t.id==='bed-thumb'||t.id==='timeline-canvas') return; }
+  if (event && event.target) { let t=event.target; if (t.closest('#sidebar')||t.closest('#ob-height')||t.closest('#row-panel')||t.closest('#tools')||t.closest('#stats-box')||t.tagName==='BUTTON'||t.id==='bed-thumb'||t.id==='timeline-canvas') return; }
   if (mouseX<0||mouseX>width||mouseY<0||mouseY>height) return;
   if ((event && event.button === 1) || mouseButton === CENTER || panDrag) return;   // a pan, not a click (canvasMouseDown)
   updatePointer();
@@ -2521,7 +2714,9 @@ function mousePressed(event) {
     return;
   }
 
-  if (selectedIdx >= 0) {
+  const alt = !!(event && event.altKey) && !row && !polyPoints.length;
+  if (row && rowPress(wmX, wmY)) return;
+  if (selectedIdx >= 0 && !alt) {
     let h = getResizeHandle(selectedIdx, wmX, wmY);
     if (h) { resizeDrag = { idx: selectedIdx, handle: h }; return; }
     let sob = obstacles[selectedIdx];
@@ -2532,8 +2727,14 @@ function mousePressed(event) {
   }
 
   let hit = hitTestObstacle(wmX, wmY);
+  if (hit>=0 && alt) {           // a copy comes off under the pointer, on top of the object until it is dragged
+    const c = cloneObject(obstacles[hit]);
+    copyDrag = { from: obstacles[hit], x: wmX, y: wmY, moved: false }; obstacles.push(c); solidMaskDirty = true;
+    hit = obstacles.length - 1;
+  }
   if (hit>=0) { selectedIdx=hit; selectedClip=-1; ghostRotation=obstacles[hit].rotation; dragging=true; dragOffX=obstacles[hit].x-wmX; dragOffY=obstacles[hit].y-wmY; return; }
 
+  if (row) return;               // a row being laid out: a press beside it places nothing
   if (ghostType === 'select') { selectedIdx = -1; selectedClip = -1; return; }
   if (ghostType === 'line') { selectedIdx = -1; selectedClip = -1; drawDrag = { x0: wmX, y0: wmY, wall: true }; return; }
   if (ghostType === 'poly') {
@@ -2551,7 +2752,7 @@ function mousePressed(event) {
 function mouseDragged(event) {
   if (guide.open) return;
   if (panDrag) return;
-  if (event && event.target && event.target.closest && event.target.closest('#ob-height')) return;   // the height slider
+  if (event && event.target && event.target.closest && (event.target.closest('#ob-height') || (event.target.closest('#row-panel') && !(row && row.drag)))) return;   // the height slider, the row's fields
   updatePointer();
   if (!bedMode && model.pointer && model.pointer('drag', wmX, wmY, event)) return;
   if (event&&event.target) { let t=event.target; if(t.closest('#sidebar')||t.id==='bed-thumb'||t.id==='timeline-canvas') return; }
@@ -2580,13 +2781,23 @@ function mouseDragged(event) {
     }
     return;
   }
+  if (row && row.drag) { rowDragTo(wmX, wmY); return; }
+  if (copyDrag && !copyDrag.moved) { if (dist(copyDrag.x, copyDrag.y, wmX, wmY) * viewZ < DRAW_SLIP) return; copyDrag.moved = true; }
   if (drawDrag) { drawDragTo(wmX, wmY); return; }
   if (resizeDrag) { resizeObstacle(resizeDrag, wmX, wmY); return; }
   if (polyVertexDrag) { let pv=obstacles[polyVertexDrag.idx]; let lp=polyToLocal(pv,wmX,wmY); pv.points[polyVertexDrag.vi]={x:lp.x,y:lp.y}; solidMaskDirty = true; return; }
   if (dragging&&selectedIdx>=0) { obstacles[selectedIdx].x=wmX+dragOffX; obstacles[selectedIdx].y=wmY+dragOffY; solidMaskDirty = true; }
 }
 
-function mouseReleased() { if (drawDrag) drawDragEnd(); dragging=false; resizeDrag=null; polyVertexDrag=null; editingLongPt=-1; editingXSStation=null; }
+// A copy that never left its object is no copy: Alt and a click only select.
+let copyDrag = null;             // { from, x, y, moved }
+function copyDragEnd(keep) {
+  const d = copyDrag, c = obstacles[obstacles.length - 1]; copyDrag = null;
+  if (!d) return;
+  if (keep && d.moved) { lastCopy = { from: d.from, to: c }; return; }
+  obstacles.pop(); selectedIdx = obstacles.indexOf(d.from); solidMaskDirty = true;
+}
+function mouseReleased() { if (drawDrag) drawDragEnd(); if (copyDrag) copyDragEnd(true); if (row) row.drag = null; dragging=false; resizeDrag=null; polyVertexDrag=null; editingLongPt=-1; editingXSStation=null; }
 
 function mouseWheel(event) {
   if (guide.open) return true;
@@ -2661,7 +2872,7 @@ function restartRun() {
   bedSurface.clear(); updateBedBuffer();
 }
 function setGhostType(t) {
-  ghostType = t; drawDrag = null; if (t !== 'poly') polyPoints = [];
+  ghostType = t; drawDrag = null; closeRow(); if (t !== 'poly') polyPoints = [];
   if (model && model.brush) model.brush(false);            // a model's own brush is laid down
   updateTools();
 }
@@ -2714,6 +2925,8 @@ function wireTools() {
   if (slot) slot.innerHTML = modelTools().map(m => `<button id="tool-${m.type}" title="${m.title}" aria-label="${m.label}">${m.icon}</button>`).join('');
   const on = (id, f) => { const b = document.getElementById(id); if (b && b.addEventListener) b.addEventListener('click', function () { if (!guide.open) f(); this.blur(); updateTools(); }); };
   for (const t of ['select', 'circle', 'rect', 'line', 'poly'].concat(modelTools().map(m => m.type))) on('tool-' + t, () => setGhostType(t));
+  on('tool-copy', duplicateSelected);
+  on('tool-row', openRow);
   on('tool-undo', undo);
   on('tool-redo', redo);
   on('tool-bed', () => document.getElementById('toggle-bed').dispatchEvent(new Event('click')));           // the bed toggle's own handler
@@ -2789,11 +3002,12 @@ function keyPressed(e) {
   // A key pressed with Cmd or Ctrl is the browser's or the desktop shell's (reload, save, quit): no hotkey here,
   // and the key is not kept from them. (Cmd-S saved a picture and Cmd-R restarted the run, and in the desktop
   // shell on a Mac no menu shortcut worked at all, Cmd-Q among them. 2026-12-17.)
-  // Undo and redo are the exception, except in a box one types in, which has its own.
+  // Undo, redo and duplicate are the exception, except in a box one types in, which has its own.
   if (e && (e.metaKey || e.ctrlKey)) {
     const k = String(key).toLowerCase(), at = document.activeElement;
-    if (e.altKey || (k !== 'z' && k !== 'y') || (at && (at.tagName === 'TEXTAREA' || (at.tagName === 'INPUT' && /^(text|number|search)$/.test(at.type || 'text'))))) return true;
-    if (k === 'y' || e.shiftKey) redo(); else undo();
+    if (e.altKey || (k !== 'z' && k !== 'y' && k !== 'd') || (at && (at.tagName === 'TEXTAREA' || (at.tagName === 'INPUT' && /^(text|number|search)$/.test(at.type || 'text'))))) return true;
+    if (k === 'd') { if (e.shiftKey) openRow(); else duplicateSelected(); }
+    else if (k === 'y' || e.shiftKey) redo(); else undo();
     return false;
   }
   // A key aimed at a slider, a field, a menu or a button is theirs: no canvas hotkey, and the
@@ -2802,7 +3016,8 @@ function keyPressed(e) {
   const focus = document.activeElement;
   if (focus && /^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(focus.tagName || '')) return true;
   if (key === 'Tab') return true;
-  if (key==='r'||key==='R') { restartRun(); }
+  if (row && (key==='Enter' || key==='Escape')) { if (key==='Enter') placeRow(); else closeRow(); }
+  else if (key==='r'||key==='R') { restartRun(); }
   else if (key==='0') { resetView(); }
   else if (key==='f'||key==='F') { showFlow=!showFlow; }
   else if (key==='g'||key==='G') { showGrid=!showGrid; }
@@ -2816,7 +3031,7 @@ function keyPressed(e) {
   else if (key===']') { ghostSize=min(100,ghostSize+5); }
   else if ((key==='Backspace'||key==='Delete')&&bedMode) { deleteBedPoint(); }
   else if ((key==='Backspace'||key==='Delete')&&selectedIdx>=0) { deleteSelected(); }
-  else if (key==='Escape') { selectedIdx=-1; dragging=false; resizeDrag=null; polyVertexDrag=null; drawDrag=null; polyPoints=[]; if(bedMode)toggleBedMode(); }
+  else if (key==='Escape') { if (copyDrag) copyDragEnd(false); selectedIdx=-1; dragging=false; resizeDrag=null; polyVertexDrag=null; drawDrag=null; polyPoints=[]; if(bedMode)toggleBedMode(); }
   else if (key==='m'||key==='M') { toggleBedMode(); }
   else if (key==='s'||key==='S') { saveCanvas('sediment-'+floor(simTime),'png'); }
   else if (model.key && model.key(key)) { /* the model took it */ }
@@ -3131,6 +3346,8 @@ function timelineRoom() {
 //     help: '4 nourish',              // appended to the key list
 //     tools: [{ type, title, label, icon }],   // buttons for its own kinds in the tool bar (icon: an <svg>, 20 x 20);
 //                                     // makeObstacle(type, ...) builds what they place
+//     metresPerPx() {},               // { x, y }, metres to a canvas pixel, or null while the model has no scale
+//     rowDirection: 90,               // the way a row of copies runs first, degrees clockwise from the right (default 0)
 //     brush(on) {},                   // a model with brushes: whether one is in hand; brush(false) lays it down
 //     guide: [{ id, title, text, target, after, replace }],   // steps for the guide (see THE GUIDE);
 //                                     // replace: the id of a shared step this one stands in for
@@ -3301,11 +3518,13 @@ const GUIDE_STEPS = [
   { id: 'canvas', target: guideCanvas, title: 'The site', text:
     `<p>The big field is the site seen from above. Each moving point is a grain of sediment carried by the water, and its color shifts as it speeds up or slows down.</p>
      <p>Where the water slows, grains drop and stay. Those are the deposits, the marks that build up over time. Where the water speeds up it can lift them again. Most of what you learn here comes from watching where deposits gather and where they get scoured away.</p>
-     <p>Turn the mouse wheel, or slide two fingers on a trackpad, to zoom in on one spot, up to ten times closer. Turn it back to zoom out. To move around while you are zoomed in, hold the middle button and drag. Without a middle button, hold Alt (Option on a Mac) and drag, or use the arrow keys. A small map at the top left shows where you are, and the <b>0</b> key takes you back out.</p>` },
+     <p>Turn the mouse wheel, or slide two fingers on a trackpad, to zoom in on one spot, up to ten times closer. Turn it back to zoom out. To move around while you are zoomed in, hold the middle button and drag. Without a middle button, hold Alt (Option on a Mac) and drag open ground, or use the arrow keys. A small map at the top left shows where you are, and the <b>0</b> key takes you back out.</p>` },
   { id: 'draw', target: '#tools', title: 'Drawing', text:
     `<p>An object is anything solid you put in the water. A boulder, a pier, a groyne, a planted island, a wall. The water has to go around it, and the sediment shows you what that does.</p>
      <p>Pick a circle (<b>1</b>), a rectangle (<b>2</b>), a wall (<b>L</b>) or a freeform shape (<b>3</b>) in this bar. Click on the site to place a circle or a rectangle, or drag to give it its size as you place it. <b>[</b> and <b>]</b> set the size a click gives. Drag a wall from one end to the other. For a freeform shape, click each corner, then click the first corner again to close it.</p>
      <p>Click an object to select it, with any tool. Drag it to move it, drag a handle to resize it, and hold Shift while you turn the mouse wheel to turn it. The arrow (<b>V</b>) only selects, so a click beside an object places nothing. Backspace deletes the object you selected.</p>
+     <p>To use an object again, select it and press the two squares in the bar, or Ctrl+D (Cmd on a Mac). A copy with the same size, turn and height appears beside it. You can also hold Alt (Option on a Mac) and drag a copy off it. Move the copy where you want it and press Ctrl+D again, and the next one follows at the same distance.</p>
+     <p>The three squares repeat an object in a row, such as a field of groynes or a line of piles. Set how many, how far apart they stand from center to center, and the direction. The row shows as outlines, and you can drag its far end to turn or stretch it. Then press <b>place</b>.</p>
      <p>The two bent arrows are undo and redo, also Ctrl+Z and Ctrl+Shift+Z (Cmd on a Mac). They cover the objects and the drawn bed. They do not bring back ground the water has moved or a setting you changed.</p>
      <p>On a touch screen, tap to place an object and drag it with one finger to move it. Pinch with two fingers to zoom.</p>` },
   { id: 'tabs', target: ['#site-tabs', '#scene-row'], title: 'Models and scenes', text:

@@ -1296,7 +1296,7 @@ try {
     app.run(`paused = ${p0}; updateTools()`);
     const markup = fs.readFileSync(HTML, "utf8"), bar = (markup.match(/<div id="tools"[\s\S]*?<\/div>/) || [""])[0];
     const svgs = (bar.match(/<button[^>]*>\s*<svg/g) || []).length, glyphs = /[\u2190-\u2BFF\u25A0-\u25FF]/.test(bar);
-    check(rect && turned && gone && cleared && flipped && iconPaused === "run" && iconRunning === "pause" && svgs === 12 && !glyphs,
+    check(rect && turned && gone && cleared && flipped && iconPaused === "run" && iconRunning === "pause" && svgs === 14 && !glyphs,
           "the tool bar chooses the shape, turns, deletes, restarts and pauses, with a run or pause icon as it should",
           `shape ${rect}, turn ${turned}, delete ${gone}, restart ${cleared}, pause ${flipped}; paused shows ${iconPaused}, running shows ${iconRunning}; ${svgs} drawn icons, symbols left ${glyphs}`);
     click("tool-circle");
@@ -1534,6 +1534,48 @@ if (app.run("!!(model.objectHeight)")) {
   app.run(`resizeCanvas(${w0}, ${h0}); stretchScene(${w0} / ${w1}, 1); undoReset()`);
   check(corner && quiet && fits, "undo takes back a freeform corner, and after the window is resized it still puts objects where they were on the site",
         `corner ${corner}, a resize is no step ${quiet}, place kept ${fits} (canvas ${w0} to ${w1})`);
+
+  // copies: duplicate, Alt-drag, and a row
+  {
+    app.run("obstacles = []; selectedIdx = -1; ghostRotation = 0; lastCopy = null; closeRow(); undoReset()");
+    const obj = { type: "rect", x: 300, y: 300, w: 60, h: 20, rotation: 30, clips: [{ start: 2, dur: Infinity }], fromModel: true, name: "pier" };
+    globalThis.__ob = obj; app.run("obstacles.push(__ob); if (obHasHeight(__ob)) __ob.top = model.objectHeight.max; undoReset(); selectedIdx = 0");
+    const same = (a, b) => ["type", "w", "h", "rotation", "top", "kind", "material"].every(k => a[k] === b[k]) && JSON.stringify(a.clips) === JSON.stringify(b.clips) && a.clips !== b.clips;
+    press("d", { ctrlKey: true }); app.run("undoCommit()");
+    const c1 = last(), dup = n() === 2 && same(obj, c1) && !c1.fromModel && !c1.name && app.run("selectedIdx") === 1 && !(near(c1.x, 300) && near(c1.y, 300));
+    down(c1.x, c1.y); move(400, 340); up();                       // dragged to its place, and the next one follows on
+    press("d", { metaKey: true }); app.run("undoCommit()");
+    const c2 = last(), on = n() === 3 && near(c2.x - c1.x, c1.x - 300) && near(c2.y - c1.y, c1.y - 300);
+    const u0 = app.run("undoStack.length"); app.run("undo()"); const back = n() === 2 && u0 === 3;
+    check(dup && on && back, "duplicate keeps an object's size, turn, height and timing, a second one follows at the same step, and undo takes one back",
+          `copy ${dup}, follows ${on}, ${u0} undo steps, one back ${back}`);
+
+    app.run("undoReset(); selectedIdx = -1"); const src = S().obstacles[0], x0 = src.x, alt = { altKey: true };
+    at(x0, src.y); app.run("mousePressed")(alt); at(x0 + 100, src.y + 90); app.run("mouseDragged")(alt); up();
+    const pulled = n() === 3 && near(last().x, x0 + 100) && near(last().y, src.y + 90) && src.x === x0 && app.run("undoStack.length") === 1;
+    at(x0, src.y); app.run("mousePressed")(alt); at(x0 + 2, src.y + 1); app.run("mouseDragged")(alt); up();
+    const only = n() === 3 && app.run("selectedIdx") === 0 && src.x === x0 && app.run("undoStack.length") === 1;
+    const pans = app.run("(setZoom(2, 0, 0), true)") && !app.run("altCopies(1, 1)") && app.run("altCopies((300 - viewX) * viewZ, (300 - viewY) * viewZ)"); app.run("resetView()");
+    check(pulled && only && pans, "Alt and a drag pull a copy off an object, Alt and a click make none, and Alt on open ground still pans", `pulled ${pulled}, click ${only}, ground pans ${pans}`);
+
+    app.run("obstacles.length = 1; selectedIdx = 0; lastCopy = null; undoReset()"); const W = app.run("width"), H = app.run("height");
+    press("D", { ctrlKey: true, shiftKey: true }); const dir = app.run("row.ang");
+    const type = (id, v) => { const e = el(id); e.value = String(v); e.dispatchEvent({ type: "input" }); };
+    type("row-n", 4); type("row-ang", 0); const unit = app.run("rowUnit(0, row.ob).per"); type("row-gap", 90 * unit);
+    app.run("updateRowPanel()"); const shown = app.run("rowSpots()").length === 3 && n() === 1 && app.run("drawnState() === undoNow");   // outlines, nothing placed yet
+    down(W * 0.8, H * 0.8); up(); const still = n() === 1 && !!app.run("row");                                                          // a press beside the row
+    down(300 + 270, 300); move(300 + 5, 300 + 240); up(); const swung = app.run("row.ang") === 90 && Math.abs(app.run("row.px") - 80) < 0.1;
+    type("row-ang", 0); type("row-gap", 90 * unit); press("Enter", {}); app.run("undoCommit()");
+    const O = S().obstacles, laid = n() === 4 && O.every((o, k) => near(o.x, 300 + 90 * k) && near(o.y, 300) && same(obj, o)) && !app.run("row") && app.run("undoStack.length") === 1 && app.run("selectedIdx") === 3;
+    press("d", { ctrlKey: true }); const goes = near(last().x, 300 + 90 * 4);
+    app.run("undoCommit(); undo(); undo()"); const gone = n() === 1;
+    app.run("selectedIdx = 0"); press("D", { ctrlKey: true, shiftKey: true }); type("row-n", 60); type("row-ang", 0); type("row-gap", W / 4 * unit); app.run("placeRow()");
+    const kept = n() > 1 && n() < 6 && S().obstacles.every(o => o.x <= W && o.y <= H);
+    app.run("selectedIdx = 0"); press("D", { ctrlKey: true, shiftKey: true }); press("Escape", {}); const shut = !app.run("row") && app.run("selectedIdx") === 0;
+    check((dir === app.run("rowAlong()") || dir === app.run("rowAlong()") - 180) && shown && still && swung && laid && goes && gone && kept && shut, "repeat lays an object out in a row by number, spacing and direction, as one step of undo, and never off the site",
+          `starts at ${dir}, outlines ${shown}, press beside ${still}, far end dragged ${swung}, placed ${laid}, goes on ${goes}, undone ${gone}, kept on the site ${kept} (${n()}), Esc ${shut}`);
+    app.run("closeRow(); obstacles = []; lastCopy = null; selectedIdx = -1"); down(200, 200); up(); app.run("undoReset()"); 
+  }
 
   // save: the file is the scene, and open takes it
   let blob = null; const B = globalThis.Blob, U = globalThis.URL, made = el("created");
