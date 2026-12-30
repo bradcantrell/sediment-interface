@@ -62,7 +62,8 @@ async function one(url, device) {
         `${tag}: the flow stays finite`);
   if (await p.evaluate("model.id === 'river'")) {
     await p.evaluate("obstacles = [{ type: 'rect', x: width * 0.5, y: height / 2, w: 40, h: height * 3, rotation: 0, clips: [{ start: 0, dur: 1e9 }] }]; solidMaskDirty = true");
-    await p.waitForTimeout(8000);
+    // the river takes some model time to rise to the crest: as long as it needs on a busy computer, up to a limit
+    await p.waitForFunction('mac.spilling && !!model.passable', null, { timeout: 45000 }).catch(() => {});
     const dam = await p.evaluate('({ spilling: mac.spilling, passable: !!model.passable })');
     check(dam.spilling && dam.passable, `${tag}: a wall across the river spills`, JSON.stringify(dam));
   }
