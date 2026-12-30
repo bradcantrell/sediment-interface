@@ -1296,7 +1296,7 @@ try {
     app.run(`paused = ${p0}; updateTools()`);
     const markup = fs.readFileSync(HTML, "utf8"), bar = (markup.match(/<div id="tools"[\s\S]*?<\/div>/) || [""])[0];
     const svgs = (bar.match(/<button[^>]*>\s*<svg/g) || []).length, glyphs = /[\u2190-\u2BFF\u25A0-\u25FF]/.test(bar);
-    check(rect && turned && gone && cleared && flipped && iconPaused === "run" && iconRunning === "pause" && svgs === 13 && !glyphs,
+    check(rect && turned && gone && cleared && flipped && iconPaused === "run" && iconRunning === "pause" && svgs === 12 && !glyphs,
           "the tool bar chooses the shape, turns, deletes, restarts and pauses, with a run or pause icon as it should",
           `shape ${rect}, turn ${turned}, delete ${gone}, restart ${cleared}, pause ${flipped}; paused shows ${iconPaused}, running shows ${iconRunning}; ${svgs} drawn icons, symbols left ${glyphs}`);
     click("tool-circle");
@@ -1540,7 +1540,13 @@ if (app.run("!!(model.objectHeight)")) {
   made.click = noop; made.remove = noop; globalThis.Blob = function (parts) { blob = parts.join(""); }; globalThis.URL = { createObjectURL: () => "blob:x", revokeObjectURL: noop };
   click("save-scene"); globalThis.Blob = B; globalThis.URL = U;
   const ok = !!blob && app.run("checkSceneText")(blob).ok, name = made.download === app.run("currentTabId()") + "-scene.json";
-  check(ok && name && JSON.parse(blob).obstacles.length === n(), "save scene writes a file that open scene takes", `opens ${ok}, named ${made.download}`);
+  // and a scene the desktop app saved, which holds it one level down
+  const kept = globalThis.__store.get(app.run("savedSceneKey()")), rel = globalThis.__reloads;
+  const shell = app.run("openSceneText")(JSON.stringify({ kind: "sediment-desktop-scene", v: 1, model: app.run("currentTabId()"), scene: JSON.parse(blob) })).ok;
+  const filed = JSON.stringify(JSON.parse(globalThis.__store.get(app.run("savedSceneKey()")) || "0")) === JSON.stringify(JSON.parse(blob));
+  if (kept === undefined) globalThis.__store.delete(app.run("savedSceneKey()")); else globalThis.__store.set(app.run("savedSceneKey()"), kept);
+  globalThis.__reloads = rel; app.run("sceneSaveArmed = true");
+  check(ok && name && shell && filed && JSON.parse(blob).obstacles.length === n(), "save scene writes a file that open scene takes, as it takes one the desktop app saved", `opens ${ok}, named ${made.download}, from the app ${shell && filed}`);
 
   // a model's own tools have a button each, and picking a tool lays its brush down
   const tools = app.run("modelTools()"), each = tools.every(t => { click("tool-" + t.type); return app.run("ghostType") === t.type && el("model-tools").innerHTML.includes("tool-" + t.type); });

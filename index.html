@@ -3747,6 +3747,7 @@ function checkSceneText(text) {
 // browser keeps no storage it is applied in place.
 function openSceneText(text) {
   let o = null; try { o = JSON.parse(text); } catch (e) {}
+  if (o && o.kind === 'sediment-desktop-scene' && o.scene) { o = o.scene; text = JSON.stringify(o); }      // saved by the desktop app: the scene is inside
   if (isRunResult(o)) return openRunResult(o);
   const r = checkSceneText(text);
   if (!r.ok) return r;
