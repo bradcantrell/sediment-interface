@@ -2066,6 +2066,7 @@ function surfApply() {
   surfStart(surfCellGrid(U.fine), U.win.length / NX);
   U.structures = surfStructures();
   surfPlace(false);
+  undoReset();
   return true;
 }
 // What stands on the ground in the model (stage 5): each structure becomes an object of the page's own, a
@@ -2178,6 +2179,7 @@ function surfRemove() {
     buildSolidMask(); solidMaskDirty = true; restartFlow(false); initParticles(false); updateBedBuffer();
   }
   surfSyncControls(); surfNote('');
+  undoReset();
 }
 // The water level, the slope, the discharge or the inflow changed: the same ground, read again.
 function surfRefresh() {
@@ -2616,6 +2618,11 @@ registerModel({
   },
   spawnParticle, respawnParticle,
 
+  // The friction and sculpting brushes: whether one is in hand, and picking a drawing tool lays it down.
+  brush(on) {
+    if (on === false && (fricMode || sculptMode)) { fricMode = 0; sculptMode = 0; riverUpdateToggles(); surfSyncControls(); }
+    return !!(fricMode || surfSculptOn());
+  },
   // The friction brush takes the pointer while it is on.
   pointer(phase, x, y, event) {
     if (surfUI.placing) return surfPointer(phase, x, y);     // placing the site window on an imported surface

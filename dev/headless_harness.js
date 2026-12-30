@@ -1296,7 +1296,7 @@ try {
     app.run(`paused = ${p0}; updateTools()`);
     const markup = fs.readFileSync(HTML, "utf8"), bar = (markup.match(/<div id="tools"[\s\S]*?<\/div>/) || [""])[0];
     const svgs = (bar.match(/<button[^>]*>\s*<svg/g) || []).length, glyphs = /[\u2190-\u2BFF\u25A0-\u25FF]/.test(bar);
-    check(rect && turned && gone && cleared && flipped && iconPaused === "run" && iconRunning === "pause" && svgs === 7 && !glyphs,
+    check(rect && turned && gone && cleared && flipped && iconPaused === "run" && iconRunning === "pause" && svgs === 13 && !glyphs,
           "the tool bar chooses the shape, turns, deletes, restarts and pauses, with a run or pause icon as it should",
           `shape ${rect}, turn ${turned}, delete ${gone}, restart ${cleared}, pause ${flipped}; paused shows ${iconPaused}, running shows ${iconRunning}; ${svgs} drawn icons, symbols left ${glyphs}`);
     click("tool-circle");
@@ -1465,6 +1465,89 @@ if (app.run("!!(model.objectHeight)")) {
         "the height slider comes up beside the selected object, sets its top, and the scene keeps it",
         `hidden with nothing selected ${hidden}; an object with no top reads ${legacy} (default ${oh.default}); shown ${shown}; slider to ${want} -> top ${set[0]}, mask dirty ${set[1]}; scene ${scene}; ` +
         `at the lowest top solid ${lo[0]}, grains stopped ${lo[1]}; at the highest solid ${hi[0]}, stopped ${hi[1]}; hidden again ${gone}`);
+}
+
+// ---------------------------------------------------------------- 9h. drawing with the tool bar, undo, the scene file
+{
+  const el = (id) => app.run(`document.getElementById('${id}')`);
+  const click = (id) => el(id).dispatchEvent({ type: "click" });
+  const obs0 = S().obstacles, bed0 = app.run("[bedPoints, bedXSections]"), tool0 = app.run("ghostType"), size0 = app.run("ghostSize");
+  const at = (x, y) => { globalThis.mouseX = x; globalThis.mouseY = y; };
+  const down = (x, y) => { at(x, y); app.run("mousePressed")({}); }, move = (x, y) => { at(x, y); app.run("mouseDragged")({}); }, up = () => { app.run("mouseReleased")(); app.run("undoCommit()"); };
+  const n = () => S().obstacles.length, last = () => S().obstacles[n() - 1], near = (a, b) => Math.abs(a - b) < 1e-6;
+  const press = (k, ev) => { globalThis.key = k; return app.run("keyPressed")(Object.assign({}, ev)); };
+  app.run("resetView(); obstacles = []; selectedIdx = -1; ghostRotation = 30; ghostSize = 40; undoReset()");
+
+  click("tool-rect"); down(300, 300); up();
+  const clicked = n() === 1 && last().w === 40 && last().h === 40;
+  down(500, 300); move(503, 302); up();                       // a slip, not a drag
+  const slip = n() === 2 && last().w === 40;
+  down(600, 400); move(650, 420); move(700, 460); up();
+  const r = last(), sized = n() === 3 && near(r.x, 650) && near(r.y, 430) && near(r.w, 100) && near(r.h, 60) && !r.rotation && app.run("selectedIdx") === 2;
+  app.run("selectedIdx = -1"); click("tool-circle"); down(300, 600); move(330, 640); up();
+  const round = n() === 4 && last().type === "circle" && near(last().x, 300) && near(last().w, 100);
+  check(clicked && slip && sized && round, "a click places an object at the set size, a drag gives it its size as it is placed",
+        `click ${clicked}, a slip of 3 px is a click ${slip}, rectangle ${sized}, circle ${round}`);
+
+  app.run("selectedIdx = -1"); click("tool-line"); down(800, 200); up();
+  const noWall = n() === 4;
+  down(800, 200); move(850, 250); move(900, 300); up();
+  const w = last(), wall = n() === 5 && w.type === "rect" && near(w.w, Math.hypot(100, 100)) && near(w.rotation, 45) && near(w.x, 850) && near(w.y, 250);
+  // the wall holds the water at an angle: its solid cells join side to side from end to end
+  app.run("solidMaskDirty = true; buildSolidMask()");
+  const tight = app.run(`(() => { const on = new Set(); obstacleCells(obstacles[4], (c, i, j) => on.add(i + ',' + j)); const L = [...on]; if (!L.length) return false;
+    const seen = new Set([L[0]]), q = [L[0]]; while (q.length) { const [i, j] = q.pop().split(',').map(Number); for (const m of [(i+1)+','+j, (i-1)+','+j, i+','+(j+1), i+','+(j-1)]) if (on.has(m) && !seen.has(m)) { seen.add(m); q.push(m); } } return seen.size === on.size && on.size; })()`);
+  check(noWall && wall && tight, "a wall is drawn from end to end, and no gap opens in it at an angle", `click alone places nothing ${noWall}, wall ${wall}, joined cells ${tight}`);
+
+  click("tool-select"); down(1000, 100); up();
+  const idle = n() === 5 && app.run("selectedIdx") === -1;
+  down(650, 430); up(); const picked = app.run("selectedIdx") === 2 && app.run("ghostType") === "select";
+  const bar = { closest: (q) => (q === "#tools" ? {} : null), tagName: "DIV" }; click("tool-rect"); at(100, 30); app.run("mousePressed")({ target: bar }); up();
+  check(idle && picked && n() === 5, "select places nothing, picking an object keeps the tool, and a press on the bar is not a press on the site", `empty ${idle}, picked ${picked}, objects ${n()}`);
+
+  // undo and redo, over every way to change the drawing
+  app.run("selectedIdx = -1; undoReset()"); const states = [app.run("drawnState()")], push = () => { app.run("undoCommit()"); states.push(app.run("drawnState()")); };
+  click("tool-select"); down(650, 430); move(700, 500); up(); states.push(app.run("drawnState()"));                         // moved
+  app.run("rotateSelected(15)"); push();
+  app.run("obstacles[2].clips[0].start = 3; obstacles[2].clips[0].dur = 9"); push();                                         // the timeline
+  if (app.run("obHasHeight(obstacles[2])")) { app.run("obstacles[2].top = model.objectHeight.max"); push(); }
+  app.run("deleteSelected()"); push();
+  app.run("bedPoints = [{ x: 200, z: 40 }, { x: 800, z: 10 }]; updateBedBuffer()"); push();
+  app.run("undoCommit(); undoCommit()");                                                                                    // nothing changed: nothing kept
+  const steps = app.run("undoStack.length"), back = [], fwd = [];
+  for (let k = states.length - 2; k >= 0; k--) { press("z", { ctrlKey: true }); back.push(app.run("drawnState()") === states[k]); }
+  press("z", { metaKey: true }); back.push(app.run("drawnState()") === states[0]);                                          // past the first: nothing
+  for (let k = 1; k < states.length; k++) { press("Z", { ctrlKey: true, shiftKey: true }); fwd.push(app.run("drawnState()") === states[k]); }
+  const always = app.run("obstacles.every(o => o.clips.every(c => typeof c.dur === 'number'))");                            // Infinity comes back as itself
+  app.run("undo()"); app.run("obstacles[0].x += 5; undoCommit()"); const branch = app.run("redoStack.length") === 0;
+  check(steps === states.length - 1 && back.every(Boolean) && fwd.every(Boolean) && always && branch, "undo and redo walk back and forth over moves, turns, clips, heights, deletes and the bed",
+        `${steps} steps for ${states.length - 1} changes, back ${back.filter(Boolean).length}/${back.length}, forward ${fwd.filter(Boolean).length}/${fwd.length}, clips ${always}, a new change ends redo ${branch}`);
+
+  // the freeform shape in hand loses its last corner; the window's size is not a change of the drawing
+  app.run("ghostType = 'poly'; polyPoints = [{ x: 1, y: 1 }, { x: 9, y: 9 }]"); const u0 = app.run("undoStack.length"); press("z", { ctrlKey: true });
+  const corner = app.run("polyPoints.length") === 1 && app.run("undoStack.length") === u0; app.run("polyPoints = []");
+  const x0 = S().obstacles[0].x; app.run("undoCommit(); obstacles[0].x += 40; undoCommit()"); const u1 = app.run("undoStack.length");
+  // What windowResized() does to the drawing (the mock's canvas and window are one size, so it is not called itself).
+  const w0 = app.run("width"), h0 = app.run("height"), w1 = w0 + 200;
+  app.run(`undoCommit(); resizeCanvas(${w1}, ${h0}); stretchScene(${w1} / ${w0}, 1); undoNow = drawnState(); undoCommit()`); const quiet = app.run("undoStack.length") === u1;
+  app.run("undo()"); const fits = near(S().obstacles[0].x / x0, w1 / w0);
+  app.run(`resizeCanvas(${w0}, ${h0}); stretchScene(${w0} / ${w1}, 1); undoReset()`);
+  check(corner && quiet && fits, "undo takes back a freeform corner, and after the window is resized it still puts objects where they were on the site",
+        `corner ${corner}, a resize is no step ${quiet}, place kept ${fits} (canvas ${w0} to ${w1})`);
+
+  // save: the file is the scene, and open takes it
+  let blob = null; const B = globalThis.Blob, U = globalThis.URL, made = el("created");
+  made.click = noop; made.remove = noop; globalThis.Blob = function (parts) { blob = parts.join(""); }; globalThis.URL = { createObjectURL: () => "blob:x", revokeObjectURL: noop };
+  click("save-scene"); globalThis.Blob = B; globalThis.URL = U;
+  const ok = !!blob && app.run("checkSceneText")(blob).ok, name = made.download === app.run("currentTabId()") + "-scene.json";
+  check(ok && name && JSON.parse(blob).obstacles.length === n(), "save scene writes a file that open scene takes", `opens ${ok}, named ${made.download}`);
+
+  // a model's own tools have a button each, and picking a tool lays its brush down
+  const tools = app.run("modelTools()"), each = tools.every(t => { click("tool-" + t.type); return app.run("ghostType") === t.type && el("model-tools").innerHTML.includes("tool-" + t.type); });
+  let laid = true; if (app.run("model.brush")) { const b = app.run("model.brush"); let got = false; app.run("model").brush = (v) => { if (v === false) got = true; return false; }; click("tool-rect"); laid = got; app.run("model").brush = b; }
+  check(each && laid, "a model's own kinds have a button in the bar", `${tools.length} of its own, brush laid down ${laid}`);
+
+  app.setObstacles(obs0); globalThis.__bed0 = bed0; app.run(`bedPoints = __bed0[0]; bedXSections = __bed0[1]; updateBedBuffer(); ghostRotation = 0; ghostSize = ${size0}; selectedIdx = -1; setGhostType('${tool0}'); solidMaskDirty = true; undoReset()`);
 }
 
 // ---------------------------------------------------------------- 10. the site's own checks

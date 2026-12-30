@@ -81,9 +81,14 @@ Rules:
 - Touch: one finger is the mouse (a press waits for the finger to move or lift, so the first
   finger of a pinch places nothing), two fingers pinch about their middle and pan. Touches
   that start off the canvas are left to the browser. The canvas has `touch-action: none`.
-- `#tools` is the tool bar (shape, turn, delete, pause, restart, unzoom) on touch screens and
-  narrow windows, where the key list is hidden. The key actions are functions
-  (`restartRun`, `setGhostType`, `rotateSelected`, `deleteSelected`) used by both.
+- `#tools` is the tool bar: top left (under the timeline, `--tl`), at the bottom on touch screens and narrow
+  windows. The key actions are functions (`restartRun`, `setGhostType`, `rotateSelected`, `deleteSelected`)
+  used by both. `ghostType` is the tool in hand, and clicking an object does not change it. A model adds
+  buttons for its own kinds with `model.tools`; `model.brush()` says a model's brush has the canvas and
+  `model.brush(false)` lays it down when a tool is picked.
+- **Undo** compares: when the pointer, a key or a control is let go, `undoCommit()` compares the objects and
+  the drawn bed with how they last were, so nothing that changes them has to say so. A model that replaces
+  the site under them calls `undoReset()`. What the run did to the ground and the settings are not in it.
 
 ## Tabs and the saved scene
 
@@ -110,11 +115,11 @@ Both live in `index.html`, so every site gets them through the sync.
   the value and firing `input`/`change`, so a control only comes back if its listener does
   the work), and the view toggles. Not saved: particles, deposit, the clock, pause, and
   anything a model keeps itself (the river's painted friction, the coast's moved bed). The
-  `new` button in the tab row forgets the scene and reloads. Both public sites are on the
+  `new` button under the tabs forgets the scene and reloads. Both public sites are on the
   same origin (`bradcantrell.github.io`) and share one storage quota, which is why the key
   carries the tab id and why grids are not saved.
 - **The scene as a file.** `sceneFileText()` is the same scene as JSON. A site packs it in
-  its exported case as `scene.json`, and the `open` button in the tab row reads it back from
+  its exported case as `scene.json`, and the `open scene` button under the tabs reads it back from
   that file or from the ZIP itself (`findSceneInZip`: stored, or deflated in a folder after
   a re-zip). Opening files it as this tab's saved scene and reloads, so it comes in by the
   same road as a scene left on the last visit. A scene from another tab is refused. So an

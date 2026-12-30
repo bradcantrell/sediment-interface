@@ -20,28 +20,30 @@
     /* The site's canvas takes every touch itself (one finger draws and drags, two pinch and
        pan), so the browser neither scrolls nor zooms the page over it. */
     canvas[id^="defaultCanvas"] { touch-action: none; }
-    /* The tool bar: what the keys do, as buttons, for a touch screen or a narrow window. */
+    /* The tool bar, top left: the drawing tools, then what can be done to an object, then the run. On a touch
+       screen or a narrow window it sits at the bottom, by the thumbs. --tl is the height of the timeline bar. */
     #tools {
-      display: none; position: fixed; bottom: 44px; left: calc((100vw - var(--side)) / 2); transform: translateX(-50%);
-      z-index: 30; gap: 4px; padding: 4px; background: rgba(12,12,24,0.88);
-      flex-wrap: wrap; justify-content: center; width: max-content; max-width: calc(100vw - var(--side) - 16px); box-sizing: border-box;
-      border: 1px solid rgba(255,255,255,0.12); border-radius: 4px; user-select: none;
+      display: flex; position: fixed; left: 12px; top: calc(var(--tl, 0px) + 12px); z-index: 30; gap: 4px; padding: 4px;
+      flex-wrap: wrap; width: max-content; max-width: calc(100vw - var(--side) - 24px); box-sizing: border-box;
+      background: rgba(12,12,24,0.88); border: 1px solid rgba(255,255,255,0.1); border-radius: 4px; user-select: none;
     }
     #tools button {
-      min-width: 38px; height: 34px; font: 13px 'Courier New', monospace; color: rgba(255,200,100,0.9);
-      background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.14); border-radius: 3px;
-      touch-action: manipulation; padding: 0 6px;
+      width: 34px; height: 34px; padding: 0; font: 12px 'Courier New', monospace; color: rgba(255,255,255,0.72);
+      background: transparent; border: 0; border-radius: 3px; cursor: pointer; touch-action: manipulation;
     }
-    #tools button.on { color: rgba(255,200,100,1); border-color: rgba(255,200,100,0.6); background: rgba(255,200,100,0.12); }
-    /* Line icons in the UI's yellow (they were Unicode symbols, which iOS draws as colour emoji). */
-    #tools svg { width: 18px; height: 18px; display: block; margin: auto; fill: none; stroke: currentColor;
-      stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    #tools button:hover { background: #141424; }
+    #tools button.on { background: rgba(255,200,100,0.16); color: rgba(255,200,100,0.95); box-shadow: inset 0 0 0 1px rgba(255,200,100,0.5); }
+    #tools button:disabled { opacity: 0.3; cursor: default; background: transparent; }
+    /* Line icons (they were Unicode symbols, which iOS draws as colour emoji). */
+    #tools svg { width: 20px; height: 20px; display: block; margin: auto; fill: none; stroke: currentColor; pointer-events: none;
+      stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
     #tools svg.fill { fill: currentColor; stroke: none; }
-    #tools .sep { width: 1px; background: rgba(255,255,255,0.12); margin: 2px 2px; }
-    body.narrow #tools { display: flex; }
-    @media (pointer: coarse) { #tools { display: flex; } }
-    /* A phone's width: one row of tools (at 390 px "1:1" used to wrap onto a second row). */
-    @media (max-width: 430px) { #tools { gap: 3px; } #tools button { min-width: 32px; padding: 0 3px; } }
+    #tools .sep { width: 1px; background: rgba(255,255,255,0.12); margin: 4px 2px; }
+    /* The bed editor's strips reach the top of the canvas: only what works there stays. */
+    body.bed-editor #tools > :not(.in-bed) { display: none; }
+    body.narrow #tools { top: auto; bottom: 44px; left: 50%; transform: translateX(-50%); justify-content: center; max-width: calc(100vw - 16px); }
+    @media (pointer: coarse) { #tools { top: auto; bottom: 44px; left: calc((100vw - var(--side)) / 2); transform: translateX(-50%); justify-content: center; } }
+    @media (max-width: 430px) { #tools { gap: 3px; } #tools .sep { display: none; } }
     /* The key list is for a keyboard: on a touch screen or a narrow window the tool bar
        takes its place. */
     body.narrow #help { display: none; }
@@ -130,7 +132,7 @@
     }
 
     #hud {
-      position: fixed; top: 48px; left: 12px; z-index: 20;
+      position: fixed; top: calc(var(--tl, 0px) + 64px); left: 12px; z-index: 20;
       font-size: 11px; color: rgba(255,255,255,0.45);
       pointer-events: none; line-height: 1.7; user-select: none;
     }
@@ -158,7 +160,7 @@
     #ob-height .oh-note { margin-top: 3px; color: rgba(255,255,255,0.45); white-space: normal; }
     /* The zoom thumbnail, top left, shown only while zoomed in. */
     #zoom-box {
-      position: fixed; top: 48px; left: 12px; z-index: 20; display: none;
+      position: fixed; top: calc(var(--tl, 0px) + 64px); left: 12px; z-index: 20; display: none;
       pointer-events: none; user-select: none;
     }
     #zoom-map { display: block; border-radius: 3px; box-shadow: 0 1px 6px rgba(0,0,0,0.6); }
@@ -185,6 +187,7 @@
     #stats-box.rolled #sidebar-stats { display: none; }
     #stats-box:not(.rolled) #stats-line { display: none; }
     #sidebar-stats { margin-top: 2px; }
+    @media (max-width: 1320px) { #stats-box { top: 64px; } }      /* clear of the tool bar */
     body.narrow #stats-box { right: 10px; top: 46px; }
     .hw { color: rgba(255,120,80,0.75); }
 
@@ -279,6 +282,11 @@
       color: rgba(255,200,100,0.8); border-color: rgba(255,200,100,0.4);
       background: rgba(255,200,100,0.08); cursor: default;
     }
+    /* The scene as a file, and a fresh start. */
+    #scene-row { display: flex; gap: 4px; margin-bottom: 2px; }
+    #scene-row button { flex: 1; padding: 3px 0; font: 9px 'Courier New', monospace; cursor: pointer; background: none; color: rgba(255,255,255,0.6);
+      border: 1px solid rgba(255,255,255,0.18); border-radius: 2px; transition: all 0.15s; }
+    #scene-row button:hover { border-color: rgba(255,200,100,0.55); color: rgba(255,200,100,0.9); }
     #scene-msg { font-size: 9px; color: #f66; line-height: 1.4; }
     #scene-msg:empty { display: none; }
   </style>
@@ -297,6 +305,7 @@
 </div>
 <div id="sidebar">
     <div id="site-tabs"></div>
+    <div id="scene-row"></div>
     <div id="scene-msg"></div>
     <canvas id="bed-thumb" width="250" height="175" style="width:100%;height:auto;border:1px solid rgba(255,200,100,0.1);border-radius:3px;cursor:grab;"></canvas>
     <div class="ctrl-row" style="justify-content:space-between;">
@@ -370,14 +379,17 @@
 </div>
 
 <div id="tools" role="toolbar" aria-label="tools">
-  <button id="tool-circle" title="circle (1)" aria-label="circle"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/></svg></button><button id="tool-rect" title="rectangle (2)" aria-label="rectangle"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3.5" y="5.5" width="13" height="9"/></svg></button><button id="tool-poly" title="freeform (3)" aria-label="freeform"><svg viewBox="0 0 20 20" aria-hidden="true"><polygon points="10,3.5 16.5,8.2 14,16 6,16 3.5,8.2"/></svg></button>
+  <button id="tool-select" title="select, move, resize (V)" aria-label="select"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 3 L15.5 9.3 L10.8 10.9 L8.6 15.6 Z"/></svg></button>
   <span class="sep"></span>
-  <button id="tool-rotl" title="turn left (shift + wheel)" aria-label="turn left"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 7.5 A6 6 0 1 1 4.5 12"/><polyline points="2.8,4.6 5.5,7.6 8.6,5.4"/></svg></button><button id="tool-rotr" title="turn right (shift + wheel)" aria-label="turn right"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M14.5 7.5 A6 6 0 1 0 15.5 12"/><polyline points="17.2,4.6 14.5,7.6 11.4,5.4"/></svg></button>
-  <button id="tool-delete" title="delete the selected object (backspace)" aria-label="delete"><svg viewBox="0 0 20 20" aria-hidden="true"><line x1="5" y1="5" x2="15" y2="15"/><line x1="15" y1="5" x2="5" y2="15"/></svg></button>
+  <button id="tool-circle" title="circle: click, or drag to size it (1)" aria-label="circle"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/></svg></button><button id="tool-rect" title="rectangle: click, or drag to size it (2)" aria-label="rectangle"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3.5" y="5.5" width="13" height="9"/></svg></button><button id="tool-line" title="wall: drag from one end to the other (L)" aria-label="wall"><svg viewBox="0 0 20 20" aria-hidden="true"><line x1="4.5" y1="15.5" x2="15.5" y2="4.5"/><circle cx="4" cy="16" r="1.4"/><circle cx="16" cy="4" r="1.4"/></svg></button><button id="tool-poly" title="freeform: click each corner, then the first one again (3)" aria-label="freeform"><svg viewBox="0 0 20 20" aria-hidden="true"><polygon points="10,3.5 16.5,8.2 14,16 6,16 3.5,8.2"/></svg></button><span id="model-tools" style="display:contents"></span>
   <span class="sep"></span>
-  <button id="tool-pause" title="pause or run (space)" aria-label="run"></button><button id="tool-restart" title="restart the sediment (R)" aria-label="restart"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 10 A5.5 5.5 0 1 1 13.4 5.7"/><polyline points="11.6,3.2 14.2,5.8 11.4,8.2"/></svg></button><button id="tool-unzoom" title="unzoom (0)" aria-label="unzoom">1:1</button>
+  <button id="tool-rotl" title="turn left (shift + wheel)" aria-label="turn left"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 7.5 A6 6 0 1 1 4.5 12"/><polyline points="2.8,4.6 5.5,7.6 8.6,5.4"/></svg></button><button id="tool-rotr" title="turn right (shift + wheel)" aria-label="turn right"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M14.5 7.5 A6 6 0 1 0 15.5 12"/><polyline points="17.2,4.6 14.5,7.6 11.4,5.4"/></svg></button><button id="tool-delete" title="delete the selected object (backspace)" aria-label="delete"><svg viewBox="0 0 20 20" aria-hidden="true"><line x1="5" y1="5" x2="15" y2="15"/><line x1="15" y1="5" x2="5" y2="15"/></svg></button>
+  <span class="sep"></span>
+  <button id="tool-undo" class="in-bed" title="undo (Ctrl or Cmd + Z)" aria-label="undo"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 8 H12 A4 4 0 0 1 12 16 H7"/><polyline points="7,4.8 3.8,8 7,11.2"/></svg></button><button id="tool-redo" class="in-bed" title="redo (Ctrl or Cmd + shift + Z)" aria-label="redo"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 8 H8 A4 4 0 0 0 8 16 H13"/><polyline points="13,4.8 16.2,8 13,11.2"/></svg></button>
+  <span class="sep"></span>
+  <button id="tool-bed" class="in-bed" title="edit the bed profile (M)" aria-label="edit the bed"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 14 C6 9 8 15 11 11 S15 10 17.5 6.5"/><circle cx="10.4" cy="11.6" r="1.5"/></svg></button><button id="tool-pause" title="pause or run (space)" aria-label="run"></button><button id="tool-restart" title="restart the sediment (R)" aria-label="restart"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15.5 10 A5.5 5.5 0 1 1 13.4 5.7"/><polyline points="11.6,3.2 14.2,5.8 11.4,8.2"/></svg></button><button id="tool-unzoom" title="unzoom (0)" aria-label="unzoom">1:1</button>
 </div>
-<div id="help">1 circle &middot; 2 rect &middot; 3 freeform &middot; click place &middot; drag move &middot; drag handle resize &middot; wheel zoom &middot; middle-drag, Alt-drag or arrows pan &middot; 0 unzoom &middot; shift+wheel rotate &middot; [ ] size &middot; backspace delete &middot; F flow &middot; G grid &middot; H help &middot; M bed &middot; space pause &middot; R restart &middot; S save &middot; ? guide<span id="help-site"></span></div>
+<div id="help">V select &middot; 1 circle &middot; 2 rect &middot; 3 freeform &middot; L wall &middot; shift+wheel turn &middot; [ ] size &middot; backspace delete &middot; Ctrl+Z undo &middot; wheel zoom &middot; middle-drag, Alt-drag or arrows pan &middot; 0 unzoom &middot; F flow &middot; G grid &middot; M bed &middot; space pause &middot; R restart &middot; S picture &middot; H help &middot; ? guide<span id="help-site"></span></div>
 
 <script>
 // ─────────────────────────────────────────────
@@ -1434,6 +1446,14 @@ function drawObstacles() {
 
 function drawGhost() {
   if (ghostType === 'poly') { drawPolyPreview(); return; }
+  if (ghostType === 'select' || ghostType === 'line' || drawDrag) {
+    if (drawDrag && drawDrag.wall) {      // the wall being drawn, as wide as it will be
+      const d = drawDrag, L = dist(d.x0, d.y0, wmX, wmY);
+      push(); translate((d.x0 + wmX) / 2, (d.y0 + wmY) / 2); rotate(Math.atan2(wmY - d.y0, wmX - d.x0));
+      noFill(); stroke(255,255,255,170); strokeWeight(1.5 / viewZ); rectMode(CENTER); rect(0, 0, L, wallWidth()); pop();
+    }
+    return;
+  }
   if (paused || dragging || mouseX<0||mouseX>width||mouseY<0||mouseY>height) return;
   const k = 1 / viewZ;
   let over = hitTestObstacle(wmX,wmY) >= 0;
@@ -2005,7 +2025,7 @@ function setup() {
     if (typeof updateToggles === 'function') updateToggles();
   });
   document.getElementById('toggle-pause').addEventListener('click',function(){paused=!paused;updateToggles();this.blur();});
-  wireTools();
+  wireTools(); wireUndo();
   document.getElementById('toggle-elev').addEventListener('click',function(){elevMode=(elevMode+1)%5;showElev=elevMode>0;updateToggles();});
   document.getElementById('toggle-streak').addEventListener('click',function(){showStreaks=!showStreaks;trailBuffer.clear();updateToggles();});
   document.getElementById('toggle-relief').addEventListener('click',function(){showRelief=!showRelief;this.blur();updateToggles();});
@@ -2066,6 +2086,7 @@ function setup() {
   window.addEventListener('pagehide', saveScene);
   document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') saveScene(); });
   sceneSaveArmed = true;
+  undoReset();
 }
 
 function draw() {
@@ -2130,11 +2151,12 @@ function draw() {
   pop();
 
   drawBedProfile();
-  if (timelineEnabled) drawTimeline();
+  if (timelineEnabled) { drawTimeline(); timelineRoom(); }
   backendFrame();
   drawZoomMap();
   updateHUD();
   updateObjectHeightPanel();
+  undoFrame();
 }
 
 function windowResized() {
@@ -2142,12 +2164,14 @@ function windowResized() {
   const sz = canvasSize();
   const ow = width, oh = height, ogw = GW, ogh = GH;
   if (sz.w === ow && sz.h === oh) return;
+  if (undoNow !== null) undoCommit();        // the stretch below is not a change of the drawing
   resizeCanvas(sz.w, sz.h);
   const sx = width / ow, sy = height / oh;
   // Stretch the scene with the canvas. Before this, objects stayed put while the canvas and
   // its grid changed size, and the next save recorded the new size with the old positions,
   // so every resize-then-reload moved the scene further off the canvas.
   stretchScene(sx, sy);
+  if (undoNow !== null) undoNow = drawnState();
   for (const p of particles) { p.x *= sx; p.y *= sy; p.lx = undefined; if (p.ox != null) { p.ox *= sx; p.oy *= sy; } }
   for (const d of deposited) { d.x *= sx; d.y *= sy; }
   viewX *= sx; viewY *= sy; clampView();   // the view stretches with the scene
@@ -2360,27 +2384,96 @@ function addObstacle(x, y, type, rot) {
   // A model can have object kinds of its own (the coast: a nourishment). It builds them.
   if (model && model.makeObstacle) {
     const made = model.makeObstacle(type, x, y, rot);
-    if (made) { if (obHasHeight(made) && made.top == null) made.top = model.objectHeight.default; obstacles.push(made); selectedIdx = obstacles.length - 1; solidMaskDirty = true; return; }
+    if (made) { putObject(made); selectedIdx = obstacles.length - 1; return; }
   }
-  solidMaskDirty = true;
-  const ob = { type, x, y, w: ghostSize, h: ghostSize, rotation: rot||0, clips: [{ start: 0, dur: Infinity }] };
-  if (obHasHeight(ob)) ob.top = model.objectHeight.default;
-  obstacles.push(ob);
+  putObject({ type, x, y, w: ghostSize, h: ghostSize, rotation: rot||0, clips: [{ start: 0, dur: Infinity }] });
 }
-
+function putObject(ob) {
+  if (obHasHeight(ob) && ob.top == null) ob.top = model.objectHeight.default;
+  obstacles.push(ob); solidMaskDirty = true;
+}
 function addPolyObstacle(pts) {
   let c = polyCentroid(pts);
-  solidMaskDirty = true;
-  const ob = { type: 'poly', x: c.x, y: c.y, rotation: 0, points: pts.map(p => ({ x: p.x - c.x, y: p.y - c.y })), clips: [{ start: 0, dur: Infinity }] };
-  if (obHasHeight(ob)) ob.top = model.objectHeight.default;
-  obstacles.push(ob);
+  putObject({ type: 'poly', x: c.x, y: c.y, rotation: 0, points: pts.map(p => ({ x: p.x - c.x, y: p.y - c.y })), clips: [{ start: 0, dur: Infinity }] });
+}
+// A wall is a rectangle drawn by its length: from where the pointer went down to where it was let go.
+// It is wide enough to stop the water at any angle (a cell of the flow grid and a half, and a bit).
+function wallWidth() { return Math.max(1.6 * width / 162, 1.6 * height / 92, ghostSize * 0.2); }
+function addWall(x0, y0, x1, y1) {
+  putObject({ type: 'rect', x: (x0 + x1) / 2, y: (y0 + y1) / 2, w: dist(x0, y0, x1, y1), h: wallWidth(),
+              rotation: Math.atan2(y1 - y0, x1 - x0) * 180 / PI, clips: [{ start: 0, dur: Infinity }] });
+  selectedIdx = obstacles.length - 1;
+}
+// Placing an object with a drag gives it its size: a circle about the point where the drag began, anything
+// else from corner to corner, square to the site. A click places it at the size [ and ] set.
+const DRAW_SLIP = 6;             // screen pixels the pointer may slip in a click
+let drawDrag = null;             // { x0, y0, idx, moved } or, for a wall, { x0, y0, wall }
+function drawDragTo(x, y) {
+  const d = drawDrag, ob = obstacles[d.idx];
+  if (d.wall || !ob) return;
+  if (!d.moved && dist(d.x0, d.y0, x, y) * viewZ < DRAW_SLIP) return;
+  d.moved = true; selectedIdx = d.idx; solidMaskDirty = true;
+  if (ob.type === 'circle') { ob.w = ob.h = Math.max(3, 2 * dist(d.x0, d.y0, x, y)); return; }
+  ob.x = (d.x0 + x) / 2; ob.y = (d.y0 + y) / 2; ob.rotation = 0;
+  ob.w = Math.max(3, Math.abs(x - d.x0)); ob.h = Math.max(3, Math.abs(y - d.y0));
+}
+function drawDragEnd() {
+  const d = drawDrag; drawDrag = null;
+  if (d && d.wall && dist(d.x0, d.y0, wmX, wmY) * viewZ >= DRAW_SLIP) addWall(d.x0, d.y0, wmX, wmY);
+}
+
+// ── Undo ──
+// What is drawn, the objects and the bed, as it was before each change. Nothing has to say that it
+// changed something: when the pointer, a key or a control is let go, the drawing is compared with how it
+// last was, so every way to change it is covered (the canvas, the timeline, the height slider, a model's own
+// controls). What the run has done to the ground, the settings and the view are not part of it.
+const UNDO_MAX = 100;
+let undoStack = [], redoStack = [], undoNow = null, undoDue = 0;
+function drawnState() {
+  return JSON.stringify({ width, height, bedPoints, bedXSections,
+    obstacles: obstacles.map(o => o.clips ? Object.assign({}, o, { clips: o.clips.map(c => Object.assign({}, c, { dur: c.dur === Infinity ? 'inf' : c.dur })) }) : o) });
+}
+function undoReset() { undoStack = []; redoStack = []; undoNow = drawnState(); undoDue = 0; updateTools(); }   // another site: what came before does not fit it
+function undoTouched(wait) { undoDue = Date.now() + (wait || 0); }
+function undoBusy() { return !!(dragging || resizeDrag || polyVertexDrag || drawDrag || tlDrag || editingLongPt >= 0 || editingXSStation); }
+function undoCommit() {
+  undoDue = 0;
+  const s = drawnState();
+  if (undoNow === null) { undoNow = s; return; }
+  if (s === undoNow) return;
+  undoStack.push(undoNow); if (undoStack.length > UNDO_MAX) undoStack.shift();
+  redoStack = []; undoNow = s; updateTools();
+}
+function undoFrame() { if (undoDue && Date.now() >= undoDue && !undoBusy()) { undoCommit(); updateTools(); } }
+function undoStep(from, to) {
+  if (undoBusy()) return;
+  if (from === undoStack && polyPoints.length) { polyPoints.pop(); return; }      // a freeform shape half drawn: its last corner
+  undoCommit();
+  if (!from.length) return;
+  to.push(undoNow);
+  const was = JSON.parse(undoNow), s = JSON.parse(from.pop());
+  obstacles = s.obstacles.map(o => o.clips ? Object.assign(o, { clips: o.clips.map(c => Object.assign(c, { dur: c.dur === 'inf' ? Infinity : c.dur })) }) : o);
+  const bed = JSON.stringify([s.bedPoints, s.bedXSections]) !== JSON.stringify([was.bedPoints, was.bedXSections]);
+  bedPoints = s.bedPoints; bedXSections = s.bedXSections;
+  stretchScene(width / s.width, height / s.height);
+  if (selectedIdx >= obstacles.length || s.obstacles.length !== was.obstacles.length) selectedIdx = -1;
+  selectedClip = -1; obHeightFor = -2; activeXSection = -1; solidMaskDirty = true;
+  if (bed) { updateBedBuffer(); updateBedThumb(); }       // only then: a model may start its own ground again from a new bed
+  if (timelineEnabled) drawTimeline();
+  undoNow = drawnState(); updateTools();
+}
+function undo() { undoStep(undoStack, redoStack); }
+function redo() { undoStep(redoStack, undoStack); }
+function wireUndo() {
+  for (const t of ['mouseup', 'touchend', 'keyup', 'change', 'click']) window.addEventListener(t, () => undoTouched(), true);
+  window.addEventListener('wheel', () => undoTouched(400), { capture: true, passive: true });      // a turn of the wheel is one change
 }
 
 function deleteObstacle(idx) { if (idx>=0&&idx<obstacles.length) { obstacles.splice(idx,1); solidMaskDirty = true; } }
 
 function mousePressed(event) {
   if (guide.open) return;      // the guide explains the canvas; it does not let a click through
-  if (event && event.target) { let t=event.target; if (t.closest('#sidebar')||t.closest('#ob-height')||t.tagName==='BUTTON'||t.id==='bed-thumb'||t.id==='timeline-canvas') return; }
+  if (event && event.target) { let t=event.target; if (t.closest('#sidebar')||t.closest('#ob-height')||t.closest('#tools')||t.closest('#stats-box')||t.tagName==='BUTTON'||t.id==='bed-thumb'||t.id==='timeline-canvas') return; }
   if (mouseX<0||mouseX>width||mouseY<0||mouseY>height) return;
   if ((event && event.button === 1) || mouseButton === CENTER || panDrag) return;   // a pan, not a click (canvasMouseDown)
   updatePointer();
@@ -2439,8 +2532,10 @@ function mousePressed(event) {
   }
 
   let hit = hitTestObstacle(wmX, wmY);
-  if (hit>=0) { selectedIdx=hit; selectedClip=-1; ghostRotation=obstacles[hit].rotation; ghostType=obstacles[hit].type; dragging=true; dragOffX=obstacles[hit].x-wmX; dragOffY=obstacles[hit].y-wmY; return; }
+  if (hit>=0) { selectedIdx=hit; selectedClip=-1; ghostRotation=obstacles[hit].rotation; dragging=true; dragOffX=obstacles[hit].x-wmX; dragOffY=obstacles[hit].y-wmY; return; }
 
+  if (ghostType === 'select') { selectedIdx = -1; selectedClip = -1; return; }
+  if (ghostType === 'line') { selectedIdx = -1; selectedClip = -1; drawDrag = { x0: wmX, y0: wmY, wall: true }; return; }
   if (ghostType === 'poly') {
     if (polyPoints.length >= 3 && dist(wmX, wmY, polyPoints[0].x, polyPoints[0].y) < 12 / viewZ) {
       addPolyObstacle(polyPoints); polyPoints = [];
@@ -2450,6 +2545,7 @@ function mousePressed(event) {
     return;
   }
   addObstacle(wmX,wmY,ghostType,ghostRotation);
+  drawDrag = { x0: wmX, y0: wmY, idx: obstacles.length - 1, moved: false };
 }
 
 function mouseDragged(event) {
@@ -2484,12 +2580,13 @@ function mouseDragged(event) {
     }
     return;
   }
+  if (drawDrag) { drawDragTo(wmX, wmY); return; }
   if (resizeDrag) { resizeObstacle(resizeDrag, wmX, wmY); return; }
   if (polyVertexDrag) { let pv=obstacles[polyVertexDrag.idx]; let lp=polyToLocal(pv,wmX,wmY); pv.points[polyVertexDrag.vi]={x:lp.x,y:lp.y}; solidMaskDirty = true; return; }
   if (dragging&&selectedIdx>=0) { obstacles[selectedIdx].x=wmX+dragOffX; obstacles[selectedIdx].y=wmY+dragOffY; solidMaskDirty = true; }
 }
 
-function mouseReleased() { dragging=false; resizeDrag=null; polyVertexDrag=null; editingLongPt=-1; editingXSStation=null; }
+function mouseReleased() { if (drawDrag) drawDragEnd(); dragging=false; resizeDrag=null; polyVertexDrag=null; editingLongPt=-1; editingXSStation=null; }
 
 function mouseWheel(event) {
   if (guide.open) return true;
@@ -2563,7 +2660,12 @@ function restartRun() {
   if (model.bedChanged) model.bedChanged();
   bedSurface.clear(); updateBedBuffer();
 }
-function setGhostType(t) { ghostType = t; if (t !== 'poly') polyPoints = []; updateTools(); }
+function setGhostType(t) {
+  ghostType = t; drawDrag = null; if (t !== 'poly') polyPoints = [];
+  if (model && model.brush) model.brush(false);            // a model's own brush is laid down
+  updateTools();
+}
+function modelTools() { return (model && model.tools) || []; }
 function rotateSelected(d) {
   ghostRotation = ((ghostRotation + d) % 360 + 360) % 360;
   if (selectedIdx >= 0) { obstacles[selectedIdx].rotation = ghostRotation; solidMaskDirty = true; }
@@ -2588,7 +2690,14 @@ function deleteSelected() {
 const TOOL_ICON_RUN = '<svg viewBox="0 0 20 20" aria-hidden="true" class="fill"><polygon points="6,4 16,10 6,16"/></svg>';
 const TOOL_ICON_PAUSE = '<svg viewBox="0 0 20 20" aria-hidden="true" class="fill"><rect x="5" y="4" width="3.4" height="12" rx="0.6"/><rect x="11.6" y="4" width="3.4" height="12" rx="0.6"/></svg>';
 function updateTools() {
-  for (const t of ['circle', 'rect', 'poly']) { const b = document.getElementById('tool-' + t); if (b && b.classList) b.classList.toggle('on', ghostType === t); }
+  // While a model's brush is in hand (friction, sculpting) the canvas is the brush's, and no tool is lit.
+  const brush = !!(model && model.brush && model.brush());
+  for (const t of ['select', 'circle', 'rect', 'line', 'poly'].concat(modelTools().map(m => m.type))) { const b = document.getElementById('tool-' + t); if (b && b.classList) b.classList.toggle('on', ghostType === t && !brush && !bedMode); }
+  const lit = document.getElementById('tool-bed'), wide = document.getElementById('toggle-bed');
+  if (lit && lit.classList) { lit.classList.toggle('on', bedMode); if (lit.style && wide && wide.style) lit.style.display = wide.style.display === 'none' ? 'none' : ''; }
+  if (document.body && document.body.classList) document.body.classList.toggle('bed-editor', bedMode);
+  const can = (id, yes) => { const b = document.getElementById(id); if (b) b.disabled = !yes; };
+  can('tool-undo', undoStack.length > 0); can('tool-redo', redoStack.length > 0);
   // Run or pause: a triangle while paused (tap to run), two bars while running (tap to pause).
   const p = document.getElementById('tool-pause');
   if (p) {
@@ -2601,10 +2710,13 @@ function updateTools() {
   }
 }
 function wireTools() {
+  const slot = document.getElementById('model-tools');
+  if (slot) slot.innerHTML = modelTools().map(m => `<button id="tool-${m.type}" title="${m.title}" aria-label="${m.label}">${m.icon}</button>`).join('');
   const on = (id, f) => { const b = document.getElementById(id); if (b && b.addEventListener) b.addEventListener('click', function () { if (!guide.open) f(); this.blur(); updateTools(); }); };
-  on('tool-circle', () => setGhostType('circle'));
-  on('tool-rect', () => setGhostType('rect'));
-  on('tool-poly', () => setGhostType('poly'));
+  for (const t of ['select', 'circle', 'rect', 'line', 'poly'].concat(modelTools().map(m => m.type))) on('tool-' + t, () => setGhostType(t));
+  on('tool-undo', undo);
+  on('tool-redo', redo);
+  on('tool-bed', () => document.getElementById('toggle-bed').dispatchEvent(new Event('click')));           // the bed toggle's own handler
   on('tool-rotl', () => rotateSelected(-15));
   on('tool-rotr', () => rotateSelected(15));
   on('tool-delete', () => deleteSelected());
@@ -2677,7 +2789,13 @@ function keyPressed(e) {
   // A key pressed with Cmd or Ctrl is the browser's or the desktop shell's (reload, save, quit): no hotkey here,
   // and the key is not kept from them. (Cmd-S saved a picture and Cmd-R restarted the run, and in the desktop
   // shell on a Mac no menu shortcut worked at all, Cmd-Q among them. 2026-12-17.)
-  if (e && (e.metaKey || e.ctrlKey)) return true;
+  // Undo and redo are the exception, except in a box one types in, which has its own.
+  if (e && (e.metaKey || e.ctrlKey)) {
+    const k = String(key).toLowerCase(), at = document.activeElement;
+    if (e.altKey || (k !== 'z' && k !== 'y') || (at && (at.tagName === 'TEXTAREA' || (at.tagName === 'INPUT' && /^(text|number|search)$/.test(at.type || 'text'))))) return true;
+    if (k === 'y' || e.shiftKey) redo(); else undo();
+    return false;
+  }
   // A key aimed at a slider, a field, a menu or a button is theirs: no canvas hotkey, and the
   // browser keeps Tab, Enter and the arrows. (Returning false here blocked them all, and the
   // hotkeys fired from focused controls. 2026-11-17 stress test.)
@@ -2692,11 +2810,13 @@ function keyPressed(e) {
   else if (key==='1') { setGhostType('circle'); }
   else if (key==='2') { setGhostType('rect'); }
   else if (key==='3') { setGhostType('poly'); }
+  else if (key==='v'||key==='V') { setGhostType('select'); }
+  else if (key==='l'||key==='L') { setGhostType('line'); }
   else if (key==='[') { ghostSize=max(20,ghostSize-5); }
   else if (key===']') { ghostSize=min(100,ghostSize+5); }
   else if ((key==='Backspace'||key==='Delete')&&bedMode) { deleteBedPoint(); }
   else if ((key==='Backspace'||key==='Delete')&&selectedIdx>=0) { deleteSelected(); }
-  else if (key==='Escape') { selectedIdx=-1; dragging=false; resizeDrag=null; polyVertexDrag=null; polyPoints=[]; if(bedMode)toggleBedMode(); }
+  else if (key==='Escape') { selectedIdx=-1; dragging=false; resizeDrag=null; polyVertexDrag=null; drawDrag=null; polyPoints=[]; if(bedMode)toggleBedMode(); }
   else if (key==='m'||key==='M') { toggleBedMode(); }
   else if (key==='s'||key==='S') { saveCanvas('sediment-'+floor(simTime),'png'); }
   else if (model.key && model.key(key)) { /* the model took it */ }
@@ -2957,6 +3077,12 @@ function updateTimelineVisibility() {
   btn.style.color = timelineEnabled ? 'rgba(255,200,100,0.8)' : 'rgba(255,255,255,0.2)';
   btn.style.borderColor = timelineEnabled ? 'rgba(255,200,100,0.4)' : 'rgba(255,255,255,0.08)';
   if (timelineEnabled) drawTimeline();
+  timelineRoom();
+}
+// The height the timeline takes from the top of the canvas, for what sits under it (the tool bar, the zoom map).
+function timelineRoom() {
+  const root = document.documentElement, bar = document.getElementById('timeline-bar'), h = (timelineEnabled && bar && bar.offsetHeight) || 0;
+  if (root && root.style && root.style.setProperty && timelineRoom.h !== h) { timelineRoom.h = h; root.style.setProperty('--tl', h + 'px'); }
 }
 
 // ─────────────────────────────────────────────
@@ -3003,6 +3129,9 @@ function updateTimelineVisibility() {
 //     makeObstacle(type, x, y, rot) {},   // build an object of the model's own kind, or null
 //     key(k) {},                      // a key the interface does not use; return true if taken
 //     help: '4 nourish',              // appended to the key list
+//     tools: [{ type, title, label, icon }],   // buttons for its own kinds in the tool bar (icon: an <svg>, 20 x 20);
+//                                     // makeObstacle(type, ...) builds what they place
+//     brush(on) {},                   // a model with brushes: whether one is in hand; brush(false) lays it down
 //     guide: [{ id, title, text, target, after, replace }],   // steps for the guide (see THE GUIDE);
 //                                     // replace: the id of a shared step this one stands in for
 //                                     // after defaults to 'thumb'
@@ -3173,15 +3302,16 @@ const GUIDE_STEPS = [
     `<p>The big field is the site seen from above. Each moving point is a grain of sediment carried by the water, and its color shifts as it speeds up or slows down.</p>
      <p>Where the water slows, grains drop and stay. Those are the deposits, the marks that build up over time. Where the water speeds up it can lift them again. Most of what you learn here comes from watching where deposits gather and where they get scoured away.</p>
      <p>Turn the mouse wheel, or slide two fingers on a trackpad, to zoom in on one spot, up to ten times closer. Turn it back to zoom out. To move around while you are zoomed in, hold the middle button and drag. Without a middle button, hold Alt (Option on a Mac) and drag, or use the arrow keys. A small map at the top left shows where you are, and the <b>0</b> key takes you back out.</p>` },
-  { id: 'draw', target: guideCanvas, title: 'Placing objects', text:
+  { id: 'draw', target: '#tools', title: 'Drawing', text:
     `<p>An object is anything solid you put in the water. A boulder, a pier, a groyne, a planted island, a wall. The water has to go around it, and the sediment shows you what that does.</p>
-     <p>Press <b>1</b> for a circle, <b>2</b> for a rectangle or <b>3</b> for a freeform shape, then click on the site to place it. For a freeform shape, click each corner, then click the first corner again to close it.</p>
-     <p>Click an object to select it. Drag it to move it, drag a handle to resize it, and hold Shift while you turn the mouse wheel to rotate it. <b>[</b> and <b>]</b> change the size of the next one, and Backspace deletes the one you selected.</p>
-     <p>On a touch screen, tap the site to place an object and drag it with one finger to move it. Pinch with two fingers to zoom. The bar of buttons at the bottom lets you pick a shape, turn the object you selected, or delete it.</p>` },
-  { id: 'tabs', target: '#site-tabs', title: 'Models and scenes', text:
+     <p>Pick a circle (<b>1</b>), a rectangle (<b>2</b>), a wall (<b>L</b>) or a freeform shape (<b>3</b>) in this bar. Click on the site to place a circle or a rectangle, or drag to give it its size as you place it. <b>[</b> and <b>]</b> set the size a click gives. Drag a wall from one end to the other. For a freeform shape, click each corner, then click the first corner again to close it.</p>
+     <p>Click an object to select it, with any tool. Drag it to move it, drag a handle to resize it, and hold Shift while you turn the mouse wheel to turn it. The arrow (<b>V</b>) only selects, so a click beside an object places nothing. Backspace deletes the object you selected.</p>
+     <p>The two bent arrows are undo and redo, also Ctrl+Z and Ctrl+Shift+Z (Cmd on a Mac). They cover the objects and the drawn bed. They do not bring back ground the water has moved or a setting you changed.</p>
+     <p>On a touch screen, tap to place an object and drag it with one finger to move it. Pinch with two fingers to zoom.</p>` },
+  { id: 'tabs', target: ['#site-tabs', '#scene-row'], title: 'Models and scenes', text:
     `<p>Each tab is a different model of moving water. River is a channel with water flowing through it. Coast is a beach with waves coming in from the sea. Click a tab to switch.</p>
      <p>Each tab keeps its own scene in this browser. The objects, the drawn bed, the settings and the view are where you left them when you come back, though the model starts its run again. Nothing carries over from one model to another.</p>
-     <p><b>open</b> loads a scene from a case you exported before, either its scene.json or the ZIP itself. <b>new</b> forgets the saved scene and starts this model fresh.</p>` },
+     <p><b>save scene</b> writes the scene to a file, and <b>open scene</b> brings it back, here or on another computer. It also takes a case you exported before, the ZIP itself. <b>new</b> forgets the saved scene and starts this model fresh.</p>` },
   { id: 'stats', target: '#sidebar-stats', title: 'The numbers', text:
     `<p><b>sim-time</b> is how long the model has been running. <b>mobile</b> is the number of grains moving right now and <b>deposited</b> is how many have settled. <b>obstacles</b> counts the objects you have placed.</p>
      <p><b>shape</b> is the kind of object your next click will place and <b>φ</b> is its rotation. When the run is stopped you will see PAUSED here.</p>` },
@@ -3408,13 +3538,17 @@ function mountTabs() {
   const esc = (x) => String(x).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   bar.innerHTML = siteTabs().map(t => t.current
     ? '<span class="tab tab-on" data-tab="' + esc(t.id) + '">' + esc(t.label) + '</span>'
-    : '<a class="tab" data-tab="' + esc(t.id) + '" href="' + esc(t.url) + '">' + esc(t.label) + '</a>').join('') +
-    '<button class="reset-btn" id="open-scene" title="open a scene from an exported case: its scene.json, or the ZIP itself">open</button>' +
-    '<button class="reset-btn" id="reset-scene" title="forget the saved scene and start this model fresh">new</button>';
+    : '<a class="tab" data-tab="' + esc(t.id) + '" href="' + esc(t.url) + '">' + esc(t.label) + '</a>').join('');
+  const row = document.getElementById('scene-row');
+  if (row) row.innerHTML = '<button id="open-scene" title="open a scene file, or the scene in an exported case (the ZIP itself)">open scene</button>' +
+    '<button id="save-scene" title="save this scene as a file that open brings back">save scene</button>' +
+    '<button id="reset-scene" title="forget the saved scene and start this model fresh">new</button>';
   const rb = document.getElementById('reset-scene');
   if (rb) rb.addEventListener('click', resetSavedScene);
   const ob = document.getElementById('open-scene');
   if (ob) ob.addEventListener('click', pickSceneFile);
+  const sb = document.getElementById('save-scene');
+  if (sb) sb.addEventListener('click', saveSceneFile);
 }
 
 // ─────────────────────────────────────────────
@@ -3583,13 +3717,21 @@ function applySavedControls(saved) {
 // THE SCENE AS A FILE
 // ─────────────────────────────────────────────
 // The scene that is kept in the browser can also travel as a file. A site puts
-// sceneFileText() in the case it exports, as scene.json, and the "open" button reads it
+// sceneFileText() in the case it exports, as scene.json, and the "open scene" button reads it
 // back from that file or straight from the exported ZIP, on any machine. The solver case
 // in the ZIP runs the scene; scene.json puts the drawing back in this interface.
 // A scene opens only on the tab it was saved on.
 const SCENE_FILE_NAME = 'scene.json';
 
 function sceneFileText() { return JSON.stringify(captureScene(), null, 1) + '\n'; }
+
+// The "save scene" button: the scene as a file, named for its tab.
+function saveSceneFile() {
+  const a = document.createElement('a'), url = URL.createObjectURL(new Blob([sceneFileText()], { type: 'application/json' }));
+  a.href = url; a.download = currentTabId() + '-scene.json';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
 
 // The scene in a file's text, or why it cannot be used on this page. Changes nothing.
 function checkSceneText(text) {
@@ -3623,7 +3765,7 @@ function openSceneText(text) {
 // RUN RESULTS
 // A case exported by a site and run elsewhere (OpenFOAM, XBeach) comes back as result.json, which
 // the case's own make_result.py writes: { kind: '<solver>-result', v, tab, scene, ... }. It opens
-// like a scene file (the "open" button, or the desktop shell): its scene is opened, so the page loads
+// like a scene file (the "open scene" button, or the desktop shell): its scene is opened, so the page loads
 // again with it, and then the result is handed once to the site's backend that has openResult(result).
 // What the result holds and how it is shown belong to that site.
 function isRunResult(o) {
@@ -3701,7 +3843,7 @@ async function sceneTextFromFile(bytes) {
 
 function sceneMessage(t) { const m = document.getElementById('scene-msg'); if (m) m.textContent = t; }
 
-// The "open" button: pick a file, open the scene in it, or say why not.
+// The "open scene" button: pick a file, open the scene in it, or say why not.
 function pickSceneFile() {
   const inp = document.createElement('input');
   inp.type = 'file';

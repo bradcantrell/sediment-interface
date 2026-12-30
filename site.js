@@ -21,7 +21,7 @@
 function exportRunHint(meta) {
   return 'run: sh Allrun (blockMesh → snappyHexMesh -overwrite → foamRun -solver incompressibleFluid)' +
          (meta && meta.hasBed ? ', the bed is carved from bed.stl' : '') +
-         '. "open" reads scene.json or the ZIP back in.';
+         '. "open scene" reads scene.json or the ZIP back in.';
 }
 
 // What the case generator is given: the drawn scene, the deposit as the flow sees it (bed
@@ -72,7 +72,7 @@ async function exportToOpenFOAM() {
 }
 
 // THE OPENFOAM RESULT
-// result.json from a run of the exported case (its make_result.py writes it), opened with "open" or from
+// result.json from a run of the exported case (its make_result.py writes it), opened with "open scene" or from
 // the desktop's Runs. The page has already opened the scene inside it (see RUN RESULTS in index.html), so
 // the live flow runs on the same drawing. OpenFOAM's answer is a steady flow, depth-averaged onto the
 // first grid (162 x 92 cells over the canvas); the live flow is averaged over time at the same cells
@@ -208,8 +208,8 @@ registerBackend({
   guide: [
     { id: 'export', target: ['#export-btn', '#export-result'], title: 'Export', text:
       `<p><b>EXPORT CASE</b> writes this scene as a case for OpenFOAM, a full engineering flow solver, and downloads it as a ZIP. Inside are the setup files, an Allrun script that runs the whole case, and scene.json, which is this scene.</p>
-       <p>This is how a sketch here becomes a proper simulation. It was tested on OpenFOAM 14 from openfoam.org and on v2512 from openfoam.com, and it runs in both as it is. The <b>open</b> button at the top reads the ZIP back in, so the scene can always be recovered from the case.</p>
-       <p>Once the OpenFOAM case has run, <b>python3 make_result.py</b> in the case folder writes result.json. Load that file with the <b>open</b> button and the scene comes back with three maps beside it. One shows the speed OpenFOAM found, averaged through the depth. One shows the live speed, averaged over a few seconds. The third shows the difference, and the numbers are in the sidebar. The <b>close</b> button puts them away.</p>` },
+       <p>This is how a sketch here becomes a proper simulation. It was tested on OpenFOAM 14 from openfoam.org and on v2512 from openfoam.com, and it runs in both as it is. The <b>open scene</b> button at the top reads the ZIP back in, so the scene can always be recovered from the case.</p>
+       <p>Once the OpenFOAM case has run, <b>python3 make_result.py</b> in the case folder writes result.json. Load that file with the <b>open scene</b> button and the scene comes back with three maps beside it. One shows the speed OpenFOAM found, averaged through the depth. One shows the live speed, averaged over a few seconds. The third shows the difference, and the numbers are in the sidebar. The <b>close</b> button puts them away.</p>` },
   ],
   mount(slot) {
     slot.innerHTML =
